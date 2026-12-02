@@ -440,7 +440,13 @@ async function transcribe({ key, model, source, start, end, opt = CAP_VARIANTS.b
 function splitLong(l) {
   const words = l.text.split(' ');
   if (words.length <= 5 && l.text.length <= 28) return [l];
-  let cut = Math.ceil(words.length / 2);
+  // break near the middle, preferring a spot right after punctuation ("popped out, | they decided")
+  const half = words.length / 2;
+  let cut = Math.ceil(half), bestCost = Infinity;
+  for (let c = 1; c < words.length; c++) {
+    const cost = Math.abs(c - half) - (/[,.!?;:]\*?$/.test(words[c - 1]) ? 1.6 : 0) + (/^(a|an|the|to|of|and|my|his|her|at|in|on|for|by|with|i|that|their|your)$/i.test(words[c - 1]) ? 1 : 0);
+    if (cost < bestCost) { bestCost = cost; cut = c; }
+  }
   const open = words.slice(0, cut).join(' ').split('*').length % 2 === 0; // an unclosed * before the cut
   if (open) { const close = words.findIndex((w, i) => i >= cut && w.includes('*')); if (close >= 0 && close < words.length - 1) cut = close + 1; else return [l]; }
   const a = words.slice(0, cut).join(' '), b = words.slice(cut).join(' ');
@@ -451,7 +457,7 @@ function splitLong(l) {
 
 export function cleanLines(lines, { dur, start = 0, lead = 0 }) {
   let L = lines
-    .map(l => ({ start: Number(l.start), end: Number(l.end), text: String(l.text || '').replace(/[{}\\]/g, '').replace(/(^|\s)\*?(um+|uh+|erm)\*?[,.]?(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) }))
+    .map(l => ({ start: Number(l.start), end: Number(l.end), text: String(l.text || '').replace(/[{}\\]/g, '').replace(/(^|\s)\*?(um+|uh+|erm)\*?[,.]?(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 600) })) // long lines are split below, never cut mid-word
     .filter(l => isFinite(l.start) && l.text);
   // answers that came back in absolute video time: shift into clip time
   if (L.length && start > dur && L.every(l => l.start >= start - 2)) L.forEach(l => { l.start -= start; l.end -= start; });

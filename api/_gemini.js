@@ -188,31 +188,79 @@ const captionSchema = {
   required: ['lines'],
 };
 
+// Subtitles are transcribed in short windows (about 20 s each, in parallel) and stitched
+// together. One call for a whole 40 s clip tends to stop early or squeeze its timestamps,
+// so captions ran out halfway through the clip.
+const CAP_WINDOW = 20;
+
 export async function captionClip({ key, model, source, start, end }) {
+  const dur = end - start;
+  const n = Math.max(1, Math.ceil(dur / CAP_WINDOW - 0.25)); // a 22 s clip stays one window
+  const size = dur / n;
+  const wins = Array.from({ length: n }, (_, i) => ({ s: start + i * size, e: start + (i + 1) * size }));
+  const parts = await Promise.all(wins.map(w => captionWindow({ key, model, source, start: w.s, end: w.e })));
+
+  const merged = [];
+  parts.forEach((lines, i) => {
+    const shift = wins[i].s - start;
+    for (const l of lines) {
+      const line = { start: l.start + shift, end: l.end + shift, text: l.text };
+      const prev = merged[merged.length - 1];
+      // a word cut at the window edge can show up on both sides: keep it once
+      if (prev && norm(prev.text) === norm(line.text) && line.start - prev.end < 1.5) { prev.end = Math.max(prev.end, line.end); continue; }
+      merged.push(line);
+    }
+  });
+  return cleanLines(merged, { dur });
+}
+
+const norm = t => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+async function captionWindow({ key, model, source, start, end }) {
+  let lines = await transcribe({ key, model, source, start, end });
+  // If speech stops being covered well before the window ends, ask for the rest once.
+  const last = lines[lines.length - 1];
+  const D = end - start;
+  if (last && last.end < D - 3) {
+    const from = start + last.end;
+    const more = await transcribe({ key, model, source, start: from, end, continuing: true }).catch(() => []);
+    const seen = new Set(lines.slice(-3).map(l => norm(l.text)));
+    for (const l of more) {
+      if (seen.has(norm(l.text))) continue;
+      lines.push({ start: l.start + last.end, end: l.end + last.end, text: l.text });
+    }
+  }
+  return cleanLines(lines, { dur: D });
+}
+
+async function transcribe({ key, model, source, start, end, continuing = false }) {
   const dur = end - start;
   const part = source.kind === 'youtube'
     ? { fileData: { fileUri: source.url } }
     : { fileData: { fileUri: source.fileUri, mimeType: source.mimeType || 'video/mp4' } };
-  part.videoMetadata = { startOffset: `${Math.max(0, Math.floor(start))}s`, endOffset: `${Math.ceil(end)}s` };
-  const lead = start - Math.max(0, Math.floor(start)); // fraction of a second before the clip actually starts
+  const s0 = Math.max(0, Math.floor(start));
+  part.videoMetadata = { startOffset: `${s0}s`, endOffset: `${Math.ceil(end)}s` };
+  const lead = start - s0; // fraction of a second the video part starts before our window
 
   const text = [
-    `Write burned-in subtitles for this ${Math.round(dur)}-second clip, like the captions on TikTok and YouTube Shorts.`,
-    'Transcribe the spoken words exactly (keep slang, keep the speaker\'s wording, drop filler like "um").',
-    'Split into short lines of 1 to 5 words (at most about 26 characters), timed to when each line is spoken.',
-    `Times are in seconds measured from the start of the clip (0 to ${dur.toFixed(1)}), with one decimal.`,
+    `Transcribe EVERY word spoken in this ${dur.toFixed(1)}-second piece of video, as burned-in subtitles like TikTok and YouTube Shorts captions.`,
+    continuing ? 'This piece continues a clip that was already partly transcribed: start from the first words spoken here.' : '',
+    'Keep the speaker\'s exact wording and slang. Drop only filler like "um" and "uh". Never summarize, skip or shorten what is said.',
+    'Split into short lines of 1 to 5 words (at most about 26 characters).',
+    `Each line's start and end are in SECONDS from the start of THIS piece, as decimal numbers between 0 and ${dur.toFixed(1)} (for example 7.5, never "0:07"). Time each line to when it is actually spoken.`,
+    'Keep going until the end of the piece: if someone is still talking near the end, the last line must end near the end.',
     'In each line, wrap the single most important or emotional word in *asterisks*, e.g. "he actually *hit* that".',
-    'If a moment has no speech but a key sound matters (screaming, laughing, an explosion), you may add a short tag like [screams]. If there is no speech at all, return an empty list.',
-  ].join('\n');
+    'If a moment has no speech but a key sound matters (screaming, laughing, an explosion), you may add a short tag like [screams]. If nobody speaks at all, return an empty list.',
+  ].filter(Boolean).join('\n');
 
   const { data } = await gemini(model, {
     contents: [{ role: 'user', parts: [part, { text }] }],
-    generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: captionSchema, mediaResolution: 'MEDIA_RESOLUTION_LOW' },
+    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: captionSchema, mediaResolution: 'MEDIA_RESOLUTION_LOW', maxOutputTokens: 4096 },
   }, key);
   const out = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
   let lines;
   try { lines = JSON.parse(out).lines || []; } catch { throw new Error('Could not read Gemini\'s subtitles as JSON'); }
-  return cleanLines(lines, { dur, start, lead });
+  return cleanLines(lines, { dur: dur + lead, start: s0, lead }).map(l => ({ ...l, end: Math.min(l.end, dur) }));
 }
 
 export function cleanLines(lines, { dur, start = 0, lead = 0 }) {
@@ -225,7 +273,10 @@ export function cleanLines(lines, { dur, start = 0, lead = 0 }) {
   L.sort((a, b) => a.start - b.start);
   L.forEach((l, i) => {
     const next = L[i + 1];
-    if (!isFinite(l.end) || l.end <= l.start) l.end = next ? next.start : l.start + 1.2;
+    // a short line should never sit on screen through a long silence
+    const longest = Math.max(1.5, l.text.split(/\s+/).length * 0.6 + 1);
+    if (!isFinite(l.end) || l.end <= l.start) l.end = l.start + Math.min(longest, 1.2 + 0.3 * l.text.split(/\s+/).length);
+    if (l.end - l.start > longest) l.end = l.start + longest;
     if (next && l.end > next.start) l.end = next.start;
     l.start = Math.round(Math.max(0, l.start) * 10) / 10;
     l.end = Math.round(Math.min(dur, Math.max(l.start + 0.3, l.end)) * 10) / 10;

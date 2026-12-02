@@ -96,6 +96,238 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return len(out)
 
 
+# ---------------- subtitle sync: snap lines onto the actual voice ----------------
+FRAME = 0.02  # 20 ms loudness frames
+
+
+def speech_spans(src, start, dur):
+    """Where someone is speaking inside [start, start+dur], from the clip's own audio.
+    Returns [(on, off), ...] in clip time, or None when the audio has no clear pauses."""
+    import array, math
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", src,
+                        "-vn", "-ac", "1", "-ar", "16000", "-af", "highpass=f=120,lowpass=f=4000", "-f", "s16le", "-"],
+                       capture_output=True)
+    pcm = array.array("h"); pcm.frombytes(r.stdout[: len(r.stdout) // 2 * 2])
+    n = int(16000 * FRAME)
+    if len(pcm) < n * 10:
+        return None
+    db = []
+    for i in range(0, len(pcm) - n + 1, n):
+        chunk = pcm[i:i + n]
+        e = sum(x * x for x in chunk) / n
+        db.append(10 * math.log10(e + 1e-9))
+    srt = sorted(db)
+    floor, peak = srt[int(len(srt) * 0.15)], srt[int(len(srt) * 0.95)]
+    if peak - floor < 9:          # no real pauses (music, crowd, constant noise): leave timing alone
+        return None
+    thr = floor + 0.38 * (peak - floor)
+    voiced = [d > thr for d in db]
+
+    def runs(v):
+        out, i = [], 0
+        while i < len(v):
+            j = i
+            while j < len(v) and v[j] == v[i]:
+                j += 1
+            out.append([v[i], i, j]); i = j
+        return out
+    for fill, keep_short in ((False, 7), (True, 4)):   # close word gaps < 0.14 s, then drop blips < 0.08 s
+        for val, a, b in runs(voiced):
+            if val == fill and b - a < keep_short and a > 0 and b < len(voiced):
+                for k in range(a, b):
+                    voiced[k] = not fill
+    return [(a * FRAME, b * FRAME) for val, a, b in runs(voiced) if val]
+
+
+def _starts_phrase(lines, i):
+    if i == 0:
+        return True
+    prev = lines[i - 1]
+    return bool(re.search(r"[.!?,;:]\*?[\"')\]]?$", prev["text"].strip())) or lines[i]["start"] - prev["end"] > 0.15
+
+
+def _ends_phrase(lines, i):
+    if i == len(lines) - 1:
+        return True
+    return bool(re.search(r"[.!?,;:]\*?[\"')\]]?$", lines[i]["text"].strip())) or lines[i + 1]["start"] - lines[i]["end"] > 0.15
+
+
+def _coarse_fit(L, spans):
+    """Best overall delay and stretch (t -> d + k*t): phrase starts should land on speech onsets,
+    and subtitle time should sit on speech. Phrase starts carry the decision because AI lines are
+    often stretched across pauses, which blurs the overlap measure."""
+    import math
+    onsets = [a for a, _ in spans]
+    starts = [l["start"] for i, l in enumerate(L) if _starts_phrase(L, i)] or [l["start"] for l in L]
+    span_len = sum(l["end"] - l["start"] for l in L) or 1.0
+
+    def on_speech(d, k):
+        tot = 0.0
+        for l in L:
+            a, b = d + k * l["start"], d + k * l["end"]
+            for s0, s1 in spans:
+                if s1 <= a:
+                    continue
+                if s0 >= b:
+                    break
+                tot += min(b, s1) - max(a, s0)
+        return tot / span_len
+
+    def fit(d, k):
+        hit = 0.0
+        for t in starts:
+            x = d + k * t
+            near = min(abs(o - x) for o in onsets)
+            hit += math.exp(-(near / 0.18) ** 2)
+        return hit / len(starts) + 0.3 * on_speech(d, k) - 0.3 * abs(k - 1) - 0.04 * abs(d)
+
+    ident = fit(0.0, 1.0)
+    best = (ident, 0.0, 1.0)
+    # if the subtitles already broadly agree with the voice, only allow small corrections; big
+    # shifts are for timing that clearly disagrees (a lucky alignment in music must not win)
+    agree = sum(1 for t in starts if min(abs(o - t) for o in onsets) < 0.25) / len(starts)
+    k_range, d_range = ((97, 104, 1), (-6, 7)) if agree >= 0.5 else ((88, 117, 2), (-30, 31))
+    for k100 in range(*k_range):
+        k = k100 / 100
+        for d10 in range(*d_range):
+            d = d10 / 10
+            sc = fit(d, k)
+            if sc > best[0] + 0.002:
+                best = (sc, d, k)
+    if best[0] < ident + 0.06:          # not clearly better than leaving it alone: don't move
+        return 0.0, 1.0
+    _, d0, k0 = best
+    for k1000 in range(int(k0 * 1000) - 10, int(k0 * 1000) + 11, 5):    # refine: 0.5% stretch, 20 ms delay
+        for d100 in range(int(d0 * 100) - 10, int(d0 * 100) + 11, 2):
+            sc = fit(d100 / 100, k1000 / 1000)
+            if sc > best[0]:
+                best = (sc, d100 / 100, k1000 / 1000)
+    return best[1], best[2]
+
+
+def sync_lines(lines, spans, max_shift=0.8):
+    """Warp subtitle times so phrase starts land on real speech onsets (piecewise-linear between
+    matched anchors, so drift and delay are both corrected), then snap phrase ends to the voice."""
+    if not spans or not lines:
+        return lines, 0
+    L = sorted((dict(l) for l in lines), key=lambda l: float(l["start"]))
+    for l in L:
+        l["start"], l["end"] = float(l["start"]), float(l["end"])
+    onsets = [a for a, _ in spans]
+    offsets = [b for _, b in spans]
+    # 0) overall delay and stretch first, so the fine matching below starts close
+    d, k = _coarse_fit(L, spans)
+    for l in L:
+        l["start"], l["end"] = d + k * l["start"], d + k * l["end"]
+    # silence before each onset: real phrase starts follow a pause, a word-internal blip does not
+    pause_before = [onsets[0]] + [onsets[k] - offsets[k - 1] for k in range(1, len(onsets))]
+
+    def pick(t, lo_k, window):
+        """best onset for a phrase that the subtitles start at t: close, and after a real pause"""
+        best, best_cost = None, None
+        for k in range(lo_k, len(onsets)):
+            d = onsets[k] - t
+            if d < -window:
+                continue
+            if d > window:
+                break
+            cost = abs(d) - 0.8 * min(pause_before[k], 1.0)
+            if best is None or cost < best_cost:
+                best, best_cost = k, cost
+        return best
+
+    # 1) anchors: phrase-start lines matched in order to onsets
+    anchors, j = [], 0
+    for i, l in enumerate(L):
+        if not _starts_phrase(L, i):
+            continue
+        k = pick(l["start"], j, max_shift)
+        if k is not None:
+            anchors.append((l["start"], onsets[k])); j = k + 1
+    if not anchors:
+        return lines, 0
+    clean = []
+    for a, b in anchors:   # strictly increasing on both sides
+        if not clean or (a > clean[-1][0] + 0.05 and b > clean[-1][1] + 0.05):
+            clean.append((a, b))
+    anchors = clean
+
+    def warp(t):
+        if len(anchors) == 1 or t <= anchors[0][0]:
+            return t + (anchors[0][1] - anchors[0][0])
+        if t >= anchors[-1][0]:
+            return t + (anchors[-1][1] - anchors[-1][0])
+        for (a0, b0), (a1, b1) in zip(anchors, anchors[1:]):
+            if a0 <= t <= a1:
+                return b0 + (t - a0) * (b1 - b0) / (a1 - a0)
+        return t
+    for l in L:
+        l["start"], l["end"] = warp(l["start"]), warp(l["end"])
+    # 2) phrase starts sit exactly on an onset (after a pause, close by); those lines are pinned
+    j, pinned = 0, set()
+    for i, l in enumerate(L):
+        if _starts_phrase(L, i):
+            k = pick(l["start"], j, 0.5)
+            if k is not None:
+                l["start"] = onsets[k]; j = k + 1; pinned.add(i)
+    # lines between two pinned starts must fit before the next pinned start: squeeze them, never
+    # push a pinned start later
+    pins = sorted(pinned) + [len(L)]
+    for a_i, b_i in zip([0] + pins[:-1], pins):
+        if b_i >= len(L) or b_i - a_i < 1:
+            continue
+        lo, hi = L[a_i]["start"], L[b_i]["start"] - 0.02
+        seg = L[a_i:b_i]
+        top = max(x["end"] for x in seg)
+        if top > hi and top > lo:
+            f = (hi - lo) / (top - lo)
+            for idx, x in enumerate(seg):
+                if idx or a_i not in pinned:
+                    x["start"] = lo + (x["start"] - lo) * f
+                x["end"] = lo + (x["end"] - lo) * f
+    # ...and phrase ends at the last moment of speech before the next line starts, searching from
+    # the start of the phrase (a mid-phrase line can be timed a little late)
+    phrase_from = 0.0
+    for i, l in enumerate(L):
+        if _starts_phrase(L, i):
+            phrase_from = l["start"]
+        if not _ends_phrase(L, i):
+            continue
+        nxt = L[i + 1]["start"] if i + 1 < len(L) else None
+        if nxt is not None:
+            before = [o for o in offsets if phrase_from + 0.2 < o <= nxt + 0.02]
+            if not before:
+                continue
+            end = min(before[-1] + 0.08, nxt)
+        else:   # last line: the end of the speech it sits in (or the next stretch of speech)
+            after = [o for o in offsets if o > phrase_from + 0.2 and o <= max(l["end"], l["start"]) + 0.8]
+            if not after:
+                after = [o for o in offsets if o > l["start"]][:1]
+            if not after:
+                continue
+            end = after[-1] + 0.08
+        l["end"] = end
+        words = max(1, len(l["text"].split()))
+        if l["start"] > end - 0.3:             # the line itself was timed late: pull it in
+            l["start"] = max(end - min(0.25 * words + 0.2, 1.5), (L[i - 1]["start"] + 0.15) if i else 0.0)
+            if i and i not in pinned:
+                L[i - 1]["end"] = min(L[i - 1]["end"], l["start"])
+    # confidence: in real sync most phrase starts lock onto an onset; if they don't, the audio
+    # can't be trusted (music, crowd, overlapping voices): keep the AI timing instead
+    n_phr = sum(1 for i in range(len(L)) if _starts_phrase(L, i))
+    if n_phr >= 3 and len(pinned) < 0.5 * n_phr:
+        return lines, 0
+    # 3) tidy: in order, no overlaps, nothing shorter than 0.3 s
+    for i, l in enumerate(L):
+        if i and l["start"] < L[i - 1]["end"]:
+            L[i - 1]["end"] = max(L[i - 1]["start"] + 0.15, l["start"])
+            if i not in pinned:
+                l["start"] = max(l["start"], L[i - 1]["end"])
+        l["end"] = max(l["end"], l["start"] + 0.3)
+        l["start"], l["end"] = round(max(0.0, l["start"]), 2), round(l["end"], 2)
+    return L, len(anchors)
+
+
 def die(msg):
     print(f"\n  Error: {msg}\n", file=sys.stderr)
     sys.exit(1)
@@ -234,6 +466,7 @@ def main():
     ap.add_argument("--sub-size", choices=["s", "m", "l"])
     ap.add_argument("--no-layout", action="store_true", help="ignore the streamer layout (facecam on top) set in the app")
     ap.add_argument("--no-pics", action="store_true", help="leave out the picture pop-ups")
+    ap.add_argument("--no-sync", action="store_true", help="don't snap subtitles onto the voice (use the AI timing as is)")
     args = ap.parse_args()
 
     need("ffmpeg"); need("ffprobe")
@@ -319,6 +552,16 @@ def main():
                 with open(title_file, "w", encoding="utf-8") as tf:
                     tf.write(wrap_title(c["title"], aspect))
             ass_file = None
+            if subs and c.get("captions") and not args.no_sync:
+                spans = speech_spans(src, start, dur)
+                synced, n_anchor = sync_lines(c["captions"], spans)
+                if n_anchor:
+                    c["captions"] = synced
+                    sync_note = f"subtitles synced to the voice ({n_anchor} anchor{'s' if n_anchor != 1 else ''})"
+                else:
+                    sync_note = "subtitles kept as timed (no clear pauses to sync to)"
+            else:
+                sync_note = ""
             if subs and c.get("captions"):
                 ass_file = os.path.join(tmp, f"s{i}.ass")
                 if not write_ass(ass_file, c["captions"], W, H, aspect, sub_style, sub_pos, sub_size):
@@ -358,7 +601,7 @@ def main():
             cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",
                     "-c:v", "libx264", "-preset", preset, "-crf", crf, "-c:a", "aac", "-b:a", "160k", "-ac", "2",
                     "-movflags", "+faststart", out]
-            print(f"  [{i}/{len(clips)}] {c.get('title', '')[:60]}  ({dur:.0f}s)")
+            print(f"  [{i}/{len(clips)}] {c.get('title', '')[:60]}  ({dur:.0f}s){'  · ' + sync_note if sync_note else ''}")
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode != 0:
                 die(f"ffmpeg failed on clip {i}:\n{r.stderr[-1500:]}")

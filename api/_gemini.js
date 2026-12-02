@@ -380,11 +380,12 @@ async function transcribe({ key, model, source, start, end, opt = CAP_VARIANTS.b
   ];
   const text = opt.words
     ? [...common,
-        'Return every spoken word in order, each with t = the moment that word starts being spoken. Keep punctuation attached to the word (for example "college," or "out?").',
+        'Return every spoken word in order, each with t = the exact moment that word starts being spoken (after a pause, the moment speech resumes). Keep punctuation attached to the word (for example "college," or "out?").',
         'Mark the single most important or emotional word of each sentence by wrapping it in *asterisks*, like *hit*.',
         'If nobody speaks at all, return an empty list.'].join('\n')
     : [...common,
-        'Write them as burned-in subtitles like TikTok and YouTube Shorts captions: short lines of 1 to 5 words (at most about 26 characters), each timed to when it is actually spoken.',
+        'Write them as burned-in subtitles like TikTok and YouTube Shorts captions: short lines of 1 to 5 words (at most about 26 characters).',
+        'Timing must follow the voice exactly: a line starts at the instant its FIRST word begins and ends when its LAST word finishes. When the speaker pauses, leave a gap; never stretch a line to fill a pause or start it before the words are heard.',
         'In each line, wrap the single most important or emotional word in *asterisks*, e.g. "he actually *hit* that".',
         'If a moment has no speech but a key sound matters (screaming, laughing, an explosion), you may add a short tag like [screams]. If nobody speaks at all, return an empty list.'].join('\n');
   const schema = opt.words ? wordSchema(abs) : abs ? lineSchemaAbs : captionSchema;

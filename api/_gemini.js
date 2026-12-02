@@ -251,12 +251,21 @@ export async function captionClip({ key, model, source, start, end, variant }) {
       for (let bj = 0; bj < B; bj++) {
         let len = 0;
         while (ai + len < acc.length && bj + len < words.length && acc[ai + len].n && acc[ai + len].n === words[bj + len].n) len++;
+        if (len && Math.abs(acc[ai].t - words[bj].t) > 1.2) continue; // same words, different moment (a repeated phrase)
         const score = len - 0.01 * Math.abs(acc[ai].t - seam); // longest run, then the one closest to the seam
-        if (len >= 2 && (!best.len || score > best.score)) best = { ai, bj, len, score };
+        // two words in a row, or one distinctive word heard at about the same moment
+        const ok = len >= 2 || (len === 1 && acc[ai].n.length >= 4 && Math.abs(acc[ai].t - words[bj].t) < 1.2);
+        if (ok && (!best.len || score > best.score)) best = { ai, bj, len, score };
       }
     }
     if (best.len) acc = acc.slice(0, best.ai + best.len).concat(words.slice(best.bj + best.len));
-    else acc = acc.filter(x => x.t < seam).concat(words.filter(x => x.t >= seam)); // no agreement: split by time
+    else {
+      // no agreement: keep the earlier window up to where the next window's speech actually begins
+      const cut = words.length ? Math.min(Math.max(words[0].t, seam - reach), seam + reach) : seam;
+      // words the earlier window timed a touch late still count, unless the next window starts with them
+      const head = new Set(words.slice(0, 4).map(x => x.n));
+      acc = acc.filter(x => x.t < cut || (x.t < cut + 0.8 && !head.has(x.n))).concat(words.filter(x => x.t >= cut - 0.01));
+    }
   });
 
   // back into lines: consecutive words from the same original line stay together
@@ -425,12 +434,14 @@ function splitLong(l) {
 
 export function cleanLines(lines, { dur, start = 0, lead = 0 }) {
   let L = lines
-    .map(l => ({ start: Number(l.start), end: Number(l.end), text: String(l.text || '').replace(/[{}\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) }))
+    .map(l => ({ start: Number(l.start), end: Number(l.end), text: String(l.text || '').replace(/[{}\\]/g, '').replace(/(^|\s)\*?(um+|uh+|erm)\*?[,.]?(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) }))
     .filter(l => isFinite(l.start) && l.text);
   // answers that came back in absolute video time: shift into clip time
   if (L.length && start > dur && L.every(l => l.start >= start - 2)) L.forEach(l => { l.start -= start; l.end -= start; });
   L.forEach(l => { l.start -= lead; l.end -= lead; });
-  L.sort((a, b) => a.start - b.start);
+  // keep the spoken order (sorting by time would scramble a sentence when one time is off);
+  // a start that goes backwards is moved forward instead
+  L.forEach((l, i) => { if (i && l.start < L[i - 1].start) l.start = L[i - 1].start + 0.05; });
   L = L.flatMap(splitLong);
   L.forEach((l, i) => {
     const next = L[i + 1];

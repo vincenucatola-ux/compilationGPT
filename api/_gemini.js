@@ -264,7 +264,17 @@ export async function captionClip({ key, model, source, start, end, variant }) {
       const cut = words.length ? Math.min(Math.max(words[0].t, seam - reach), seam + reach) : seam;
       // words the earlier window timed a touch late still count, unless the next window starts with them
       const head = new Set(words.slice(0, 4).map(x => x.n));
-      acc = acc.filter(x => x.t < cut || (x.t < cut + 0.8 && !head.has(x.n))).concat(words.filter(x => x.t >= cut - 0.01));
+      let keep = acc.filter(x => x.t < cut || (x.t < cut + 0.8 && !head.has(x.n)));
+      // a tail the next window repeats with different word breaks ("working class" / "working-class"):
+      // compare letters only, and drop the earlier copy
+      const headStr = words.slice(0, 8).map(x => x.n).join('');
+      for (let k = Math.min(6, keep.length); k >= 1; k--) {
+        const tail = keep.slice(-k);
+        if (tail[0].t < seam - reach) continue;
+        const ts = tail.map(x => x.n).join('');
+        if (ts.length >= 4 && headStr.startsWith(ts)) { keep = keep.slice(0, -k); break; }
+      }
+      acc = keep.concat(words.filter(x => x.t >= cut - 0.01));
     }
   });
 

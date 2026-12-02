@@ -222,7 +222,7 @@ export let CAP_BEST = 'absShort'; // measured: sync median 0.18 s vs 1.3-2.2 s f
 // at least one window. Lines are then kept by the window that owns their start time.
 const CAP_OVERLAP = 1.5;
 
-export async function captionClip({ key, model, source, start, end, variant }) {
+export async function captionClip({ key, model, source, start, end, variant, debug = false }) {
   const opt = CAP_VARIANTS[variant] || CAP_VARIANTS[CAP_BEST];
   const dur = end - start;
   const n = Math.max(1, Math.ceil(dur / opt.win - 0.25)); // a window a little over the size stays one window
@@ -292,6 +292,7 @@ export async function captionClip({ key, model, source, start, end, variant }) {
   });
   const out = cleanLines(linesOut, { dur });
   out.models = [...used];
+  if (debug) out.raw = parts.map((lines, i) => ({ fs: wins[i].fs - start, fe: wins[i].fe - start, lines: lines.map(l => [l.start, l.end, l.text, l.pass || 0]), trace: lines.trace }));
   return out;
 }
 
@@ -309,19 +310,23 @@ const norm = t => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '');
 
 async function captionWindow({ key, model, source, start, end, opt, used }) {
   let lines = await transcribe({ key, model, source, start, end, opt, used });
+  const trace = [{ from: 0, raw: lines.rawText }];
   // If speech stops being covered well before the window ends, ask for the rest once.
   const last = lines[lines.length - 1];
   const D = end - start;
   if (last && last.end < D - 3) {
     const from = start + last.end;
     const more = await transcribe({ key, model, source, start: from, end, opt, used, continuing: true }).catch(() => []);
+    trace.push({ from: last.end, raw: more.rawText });
     const seen = new Set(lines.slice(-3).map(l => norm(l.text)));
     for (const l of more) {
       if (seen.has(norm(l.text))) continue;
-      lines.push({ start: l.start + last.end, end: l.end + last.end, text: l.text });
+      lines.push({ start: l.start + last.end, end: l.end + last.end, text: l.text, pass: 1 });
     }
   }
-  return cleanLines(lines, { dur: D });
+  const res = cleanLines(lines, { dur: D }).map((l, i) => l);
+  res.trace = trace;
+  return res;
 }
 
 const wordSchema = (abs) => ({
@@ -425,7 +430,9 @@ async function transcribe({ key, model, source, start, end, opt = CAP_VARIANTS.b
   } else {
     lines = (parsed.lines || []).map(l => ({ start: relTime(l.start, ctx), end: relTime(l.end, ctx), text: l.text }));
   }
-  return cleanLines(lines, { dur }).map(l => ({ ...l, end: Math.min(l.end, dur) }));
+  const res = cleanLines(lines, { dur }).map(l => ({ ...l, end: Math.min(l.end, dur) }));
+  res.rawText = out;
+  return res;
 }
 
 // Lines over 5 words (or ~28 characters) are too long for vertical video: split them,

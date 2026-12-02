@@ -263,6 +263,20 @@ async function transcribe({ key, model, source, start, end, continuing = false }
   return cleanLines(lines, { dur: dur + lead, start: s0, lead }).map(l => ({ ...l, end: Math.min(l.end, dur) }));
 }
 
+// Lines over 5 words (or ~28 characters) are too long for vertical video: split them,
+// sharing the line's time by word count. An *emphasis* pair is never cut in half.
+function splitLong(l) {
+  const words = l.text.split(' ');
+  if (words.length <= 5 && l.text.length <= 28) return [l];
+  let cut = Math.ceil(words.length / 2);
+  const open = words.slice(0, cut).join(' ').split('*').length % 2 === 0; // an unclosed * before the cut
+  if (open) { const close = words.findIndex((w, i) => i >= cut && w.includes('*')); if (close >= 0 && close < words.length - 1) cut = close + 1; else return [l]; }
+  const a = words.slice(0, cut).join(' '), b = words.slice(cut).join(' ');
+  const end = isFinite(l.end) && l.end > l.start ? l.end : l.start + 0.4 * words.length;
+  const mid = l.start + (end - l.start) * (cut / words.length);
+  return [...splitLong({ start: l.start, end: mid, text: a }), ...splitLong({ start: mid, end, text: b })];
+}
+
 export function cleanLines(lines, { dur, start = 0, lead = 0 }) {
   let L = lines
     .map(l => ({ start: Number(l.start), end: Number(l.end), text: String(l.text || '').replace(/[{}\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) }))
@@ -271,6 +285,7 @@ export function cleanLines(lines, { dur, start = 0, lead = 0 }) {
   if (L.length && start > dur && L.every(l => l.start >= start - 2)) L.forEach(l => { l.start -= start; l.end -= start; });
   L.forEach(l => { l.start -= lead; l.end -= lead; });
   L.sort((a, b) => a.start - b.start);
+  L = L.flatMap(splitLong);
   L.forEach((l, i) => {
     const next = L[i + 1];
     // a short line should never sit on screen through a long silence

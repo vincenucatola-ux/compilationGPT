@@ -50,6 +50,35 @@ export function resolveKey(req) {
   return { key, demo };
 }
 
+
+// ---------- one Gemini call with retry + model fallback ----------
+// Google sometimes answers "high demand" (503) or rate-limits (429). We retry once,
+// then fall back to the next model so the user still gets a result.
+const FALLBACKS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
+const transient = (status, msg) => [429, 500, 503, 504].includes(status) || /high demand|overloaded|unavailable|try again/i.test(msg || '');
+
+async function gemini(model, body, key) {
+  const chain = [...new Set([model || DEFAULT_MODEL, ...FALLBACKS])];
+  let last;
+  for (const m of chain) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await fetch(`${API}/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify(body),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok) return { data, model: m };
+      const msg = data?.error?.message || `Gemini returned HTTP ${r.status}`;
+      last = Object.assign(new Error(msg), { status: r.status });
+      if (r.status === 404) break;                       // model name not available: next model
+      if (!transient(r.status, msg)) throw last;           // real error (bad key, bad request): stop
+      if (attempt === 0) await new Promise(res => setTimeout(res, 1500));
+    }
+  }
+  throw last;
+}
+
 // ---------- the analysis call ----------
 const schema = {
   type: 'OBJECT',
@@ -108,18 +137,7 @@ export async function analyzeWindow({ key, model, source, prompt, start, end, ma
     },
   };
 
-  const r = await fetch(`${API}/v1beta/models/${encodeURIComponent(model || DEFAULT_MODEL)}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify(body),
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const msg = data?.error?.message || `Gemini returned HTTP ${r.status}`;
-    const err = new Error(msg);
-    err.status = r.status;
-    throw err;
-  }
+  const { data } = await gemini(model, body, key);
   const cand = data.candidates?.[0];
   if (!cand) throw new Error(data.promptFeedback?.blockReason ? `Blocked by Gemini: ${data.promptFeedback.blockReason}` : 'Gemini returned no answer');
   const text = (cand.content?.parts || []).map(p => p.text || '').join('');
@@ -187,16 +205,10 @@ export async function captionClip({ key, model, source, start, end }) {
     'If a moment has no speech but a key sound matters (screaming, laughing, an explosion), you may add a short tag like [screams]. If there is no speech at all, return an empty list.',
   ].join('\n');
 
-  const r = await fetch(`${API}/v1beta/models/${encodeURIComponent(model || DEFAULT_MODEL)}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [part, { text }] }],
-      generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: captionSchema, mediaResolution: 'MEDIA_RESOLUTION_LOW' },
-    }),
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(data?.error?.message || `Gemini returned HTTP ${r.status}`); e.status = r.status; throw e; }
+  const { data } = await gemini(model, {
+    contents: [{ role: 'user', parts: [part, { text }] }],
+    generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: captionSchema, mediaResolution: 'MEDIA_RESOLUTION_LOW' },
+  }, key);
   const out = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
   let lines;
   try { lines = JSON.parse(out).lines || []; } catch { throw new Error('Could not read Gemini\'s subtitles as JSON'); }

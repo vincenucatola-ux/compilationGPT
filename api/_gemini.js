@@ -216,30 +216,73 @@ export const CAP_VARIANTS = {
   wordsShort: { time: 'abs', words: true, win: 10, fps: 0 },
   wordsFps2: { time: 'abs', words: true, win: 20, fps: 2 },
 };
-export let CAP_BEST = 'base';
+export let CAP_BEST = 'absShort'; // measured: sync median 0.18 s vs 1.3-2.2 s for 'base'
+
+// How far each window reaches past its edges, so a word cut by a window edge is heard whole by
+// at least one window. Lines are then kept by the window that owns their start time.
+const CAP_OVERLAP = 1.5;
 
 export async function captionClip({ key, model, source, start, end, variant }) {
   const opt = CAP_VARIANTS[variant] || CAP_VARIANTS[CAP_BEST];
   const dur = end - start;
   const n = Math.max(1, Math.ceil(dur / opt.win - 0.25)); // a window a little over the size stays one window
   const size = dur / n;
-  const wins = Array.from({ length: n }, (_, i) => ({ s: start + i * size, e: start + (i + 1) * size }));
+  const wins = Array.from({ length: n }, (_, i) => ({
+    s: start + i * size, e: start + (i + 1) * size,                                  // the part this window owns
+    fs: Math.max(start, start + i * size - (i ? CAP_OVERLAP : 0)),                     // what it actually listens to
+    fe: Math.min(end, start + (i + 1) * size + (i < n - 1 ? CAP_OVERLAP : 0)),
+  }));
   const used = new Set();
-  const parts = await Promise.all(wins.map(w => captionWindow({ key, model, source, start: w.s, end: w.e, opt, used })));
+  const parts = await Promise.all(wins.map(w => captionWindow({ key, model, source, start: w.fs, end: w.fe, opt, used })));
 
-  const merged = [];
+  // Stitch the windows word by word. Where two windows overlap, both heard the same words:
+  // find the longest run of words they agree on near the seam and splice exactly there.
+  // That drops a word cut off at a window's edge, never doubles a word, and keeps
+  // real repeats ("really, really, really") intact.
+  let acc = [];
   parts.forEach((lines, i) => {
-    const shift = wins[i].s - start;
-    for (const l of lines) {
-      const line = { start: l.start + shift, end: l.end + shift, text: l.text };
-      const prev = merged[merged.length - 1];
-      // a word cut at the window edge can show up on both sides: keep it once
-      if (prev && norm(prev.text) === norm(line.text) && line.start - prev.end < 1.5) { prev.end = Math.max(prev.end, line.end); continue; }
-      merged.push(line);
+    const words = lineWords(lines, wins[i].fs - start, i);
+    if (!i) { acc = words; return; }
+    const seam = wins[i].s - start, reach = CAP_OVERLAP + 1;
+    const A0 = acc.findIndex(x => x.t >= seam - reach), aFrom = A0 < 0 ? acc.length : A0;
+    const B = words.filter(x => x.t <= seam + reach).length;
+    let best = { len: 0 };
+    for (let ai = aFrom; ai < acc.length; ai++) {
+      for (let bj = 0; bj < B; bj++) {
+        let len = 0;
+        while (ai + len < acc.length && bj + len < words.length && acc[ai + len].n && acc[ai + len].n === words[bj + len].n) len++;
+        const score = len - 0.01 * Math.abs(acc[ai].t - seam); // longest run, then the one closest to the seam
+        if (len >= 2 && (!best.len || score > best.score)) best = { ai, bj, len, score };
+      }
     }
+    if (best.len) acc = acc.slice(0, best.ai + best.len).concat(words.slice(best.bj + best.len));
+    else acc = acc.filter(x => x.t < seam).concat(words.filter(x => x.t >= seam)); // no agreement: split by time
   });
-  const out = cleanLines(merged, { dur });
+
+  // back into lines: consecutive words from the same original line stay together
+  const merged = [];
+  acc.forEach((x, k) => {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.key === x.key) { prev.words.push(x); return; }
+    merged.push({ key: x.key, words: [x] });
+  });
+  const linesOut = merged.map((g, k) => {
+    const first = g.words[0], last = g.words[g.words.length - 1], next = merged[k + 1]?.words[0];
+    const end = last.lastOfLine ? last.lineEnd : next ? next.t : last.t + 0.4;
+    return { start: first.t, end: Math.max(first.t + 0.2, end), text: g.words.map(x => x.w).join(' ') };
+  });
+  const out = cleanLines(linesOut, { dur });
   out.models = [...used];
+  return out;
+}
+
+// Words of each line, with times spread evenly over the line, in clip time.
+function lineWords(lines, shift, win) {
+  const out = [];
+  lines.forEach((l, li) => {
+    const ws = l.text.split(/\s+/).filter(Boolean), a0 = l.start + shift, a1 = l.end + shift;
+    ws.forEach((w, k) => out.push({ w, n: norm(w), t: a0 + (a1 - a0) * (k / ws.length), key: `${win}:${li}`, lastOfLine: k === ws.length - 1, lineEnd: a1 }));
+  });
   return out;
 }
 

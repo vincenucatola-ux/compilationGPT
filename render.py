@@ -100,6 +100,38 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 FRAME = 0.02  # 20 ms loudness frames
 
 
+MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
+
+
+def download_source(s):
+    """Download a linked source (any yt-dlp site) into ./media once and reuse it on later renders."""
+    try:
+        import yt_dlp
+    except ImportError:
+        return None
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    tag = re.sub(r"[^\w-]+", "_", s.get("url", ""))[-60:]
+    for f in os.listdir(MEDIA_DIR):
+        if f.startswith("src-" + tag + ".") and not f.endswith(".part"):
+            return os.path.join(MEDIA_DIR, f)
+    print(f'  Downloading {s["id"]} "{s.get("title", "")[:50]}" ...')
+    opts = {"format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
+            "merge_output_format": "mp4", "outtmpl": os.path.join(MEDIA_DIR, "src-" + tag + ".%(ext)s"),
+            "quiet": True, "no_warnings": True, "noplaylist": True}
+    if os.environ.get("YTDLP_COOKIES_BROWSER"):
+        opts["cookiesfrombrowser"] = (os.environ["YTDLP_COOKIES_BROWSER"],)
+    try:
+        with yt_dlp.YoutubeDL(opts) as y:
+            y.download([s["url"]])
+    except Exception as e:  # noqa: BLE001
+        print(f"  (couldn't download it: {str(e)[:200]})")
+        return None
+    for f in os.listdir(MEDIA_DIR):
+        if f.startswith("src-" + tag + ".") and not f.endswith(".part"):
+            return os.path.join(MEDIA_DIR, f)
+    return None
+
+
 def speech_spans(src, start, dur):
     """Where someone is speaking inside [start, start+dur], from the clip's own audio.
     Returns [(on, off), ...] in clip time, or None when the audio has no clear pauses."""
@@ -452,6 +484,7 @@ def main():
     ap.add_argument("clips", help="clips.json exported from the app")
     ap.add_argument("--map", action="append", default=[], metavar="ID=PATH", help="local video file for a source, e.g. S1=vod.mp4")
     ap.add_argument("--media-dir", default=None, help="folder to look in for uploaded files (default: next to clips.json)")
+    ap.add_argument("--no-download", action="store_true", help="don't download linked sources with yt-dlp")
     ap.add_argument("--out", default="out", help="output folder (default: out)")
     ap.add_argument("--aspect", choices=SIZES.keys(), help="override the format chosen in the app")
     ap.add_argument("--fit", choices=["blur", "crop"], help="override the fit chosen in the app")
@@ -513,8 +546,14 @@ def main():
     paths, missing = {}, []
     for s in data.get("sources", []):
         p = mapping.get(s["id"])
+        if not p and s.get("localPath") and os.path.isfile(s["localPath"]):
+            p = s["localPath"]                       # saved by the local app (uploads and downloaded links)
         if not p and s.get("fileName"):
-            p = os.path.join(media_dir, s["fileName"])
+            for d in (media_dir, MEDIA_DIR):
+                if os.path.isfile(os.path.join(d, s["fileName"])):
+                    p = os.path.join(d, s["fileName"]); break
+        if (not p or not os.path.isfile(p)) and s.get("url") and not args.no_download:
+            p = download_source(s)                    # YouTube / TikTok / Twitch / Instagram link: fetch it once
         if not p or not os.path.isfile(p):
             hint = f' (YouTube: {s.get("url")})' if s.get("kind") == "youtube" else ""
             missing.append(f'{s["id"]} "{s.get("title", "")}"{hint}')

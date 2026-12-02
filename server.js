@@ -6,6 +6,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,6 +20,14 @@ try {
 } catch {}
 process.env.LOCAL_SERVER = '1';
 
+// Local extras: Whisper subtitles and links from TikTok / Twitch / Instagram (via yt-dlp).
+const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const has = mod => { try { return spawnSync(PY, ['-c', `import ${mod}`], { timeout: 20000 }).status === 0; } catch { return false; } };
+process.env.HAS_WHISPER = has('faster_whisper') ? '1' : '';
+process.env.HAS_YTDLP = has('yt_dlp') ? '1' : '';
+const MEDIA = path.join(root, 'media');
+fs.mkdirSync(MEDIA, { recursive: true });
+
 const { default: analyze } = await import('./api/analyze.js');
 const { default: config } = await import('./api/config.js');
 const { default: captions } = await import('./api/captions.js');
@@ -25,9 +35,10 @@ const { default: cues } = await import('./api/cues.js');
 const { default: image } = await import('./api/image.js');
 const { default: layout } = await import('./api/layout.js');
 const { resolveKey, checkAccess } = await import('./api/_gemini.js');
+const { wordsToCaptionLines } = await import('./api/_whisper.js');
 
 const PORT = Number(process.env.PORT) || 3000;
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.json': 'application/json' };
+const types = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.m4v': 'video/mp4', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.json': 'application/json' };
 
 function shim(res) {
   res.status = c => { res.statusCode = c; return res; };
@@ -43,6 +54,42 @@ async function readJson(req) {
 
 const GEMINI = 'https://generativelanguage.googleapis.com';
 
+const safeName = n => String(n).replace(/[^\w.\-]+/g, '_').replace(/^\.+/, '').slice(-80) || 'video';
+const newId = name => `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}-${safeName(name)}`;
+const mediaPath = id => { const p = path.join(MEDIA, path.basename(String(id))); return p.startsWith(MEDIA) ? p : null; };
+const mimeOf = p => types[path.extname(p).toLowerCase()] || 'video/mp4';
+
+// Send a file on disk to the Gemini Files API and wait until Gemini can watch it.
+async function toGemini(file, mime, name, key) {
+  const size = fs.statSync(file).size;
+  const start = await fetch(`${GEMINI}/upload/v1beta/files`, {
+    method: 'POST',
+    headers: {
+      'x-goog-api-key': key, 'X-Goog-Upload-Protocol': 'resumable', 'X-Goog-Upload-Command': 'start',
+      'X-Goog-Upload-Header-Content-Length': String(size), 'X-Goog-Upload-Header-Content-Type': mime, 'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ file: { display_name: name } }),
+  });
+  const uploadUrl = start.headers.get('x-goog-upload-url');
+  if (!start.ok || !uploadUrl) throw new Error(`Gemini refused the upload: ${(await start.text()).slice(0, 300)}`);
+  const up = await fetch(uploadUrl, {
+    method: 'POST',
+    headers: { 'Content-Length': String(size), 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' },
+    body: fs.createReadStream(file), duplex: 'half',
+  });
+  const info = await up.json().catch(() => ({}));
+  if (!up.ok || !info.file) throw new Error(info?.error?.message || 'Upload to Gemini failed');
+  let f = info.file;
+  const deadline = Date.now() + 15 * 60 * 1000;
+  while (f.state === 'PROCESSING' && Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 4000));
+    f = await (await fetch(`${GEMINI}/v1beta/${f.name}`, { headers: { 'x-goog-api-key': key } })).json();
+  }
+  if (f.state !== 'ACTIVE') throw new Error(`Gemini could not process the file (state: ${f.state || 'unknown'})`);
+  return { fileUri: f.uri, mimeType: f.mimeType || mime };
+}
+
+// The browser's file is saved in ./media (Whisper and render.py use it), then handed to Gemini if there's a key.
 async function upload(req, res) {
   if (!checkAccess(req, res)) { req.resume(); return; }
   const { key, demo } = resolveKey(req);
@@ -50,51 +97,124 @@ async function upload(req, res) {
   const mime = req.headers['content-type'] || 'video/mp4';
   const name = decodeURIComponent(String(req.headers['x-file-name'] || 'video')).slice(0, 200);
   if (!size) return res.status(400).json({ error: 'Empty file' });
+  const id = newId(name), file = mediaPath(id);
+  await new Promise((ok, bad) => { const w = fs.createWriteStream(file); req.pipe(w); w.on('finish', ok); w.on('error', bad); req.on('error', bad); });
+  const out = { localId: id, localPath: file, mimeType: mime };
+  if (demo) return res.status(200).json({ ...out, demo: true, fileUri: `demo://${name}` });
+  try { Object.assign(out, await toGemini(file, mime, name, key)); }
+  catch (e) { out.geminiError = e.message; }  // Whisper and rendering still work without Gemini
+  res.status(200).json(out);
+}
 
-  if (demo) { // swallow the bytes, pretend
-    for await (const _ of req) {}
-    return res.status(200).json({ demo: true, fileUri: `demo://${name}`, mimeType: mime });
-  }
-
-  // 1) start a resumable upload
-  const start = await fetch(`${GEMINI}/upload/v1beta/files`, {
-    method: 'POST',
-    headers: {
-      'x-goog-api-key': key,
-      'X-Goog-Upload-Protocol': 'resumable',
-      'X-Goog-Upload-Command': 'start',
-      'X-Goog-Upload-Header-Content-Length': String(size),
-      'X-Goog-Upload-Header-Content-Type': mime,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ file: { display_name: name } }),
+// ---------- links from any site yt-dlp knows (TikTok, Twitch, Instagram, X, YouTube...) ----------
+const jobs = new Map();
+function startFetch(req, res, body) {
+  if (!process.env.HAS_YTDLP) return res.status(400).json({ error: 'Links from other sites need yt-dlp. Run:  pip install yt-dlp  and restart the app.' });
+  let u;
+  try { u = new URL(String(body.url || '').trim()); } catch {}
+  if (!u || !/^https?:$/.test(u.protocol)) return res.status(400).json({ error: 'That isn\'t a link I can read.' });
+  const { key, demo } = resolveKey(req);
+  const id = crypto.randomBytes(6).toString('hex');
+  const job = { id, status: 'downloading', pct: 0, url: u.href, site: siteName(u.hostname) };
+  jobs.set(id, job);
+  const base = `${Date.now().toString(36)}-${id}`;
+  const args = ['-m', 'yt_dlp', '--no-playlist', '--newline', '--progress', '--no-warnings',
+    '-f', 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b', '--merge-output-format', 'mp4',
+    '-o', path.join(MEDIA, `${base}-%(id)s.%(ext)s`), '--print', 'after_move:FILE\t%(filepath)s\t%(duration)s\t%(title)s'];
+  const from = Number(body.start), to = Number(body.end);
+  if (isFinite(from) && isFinite(to) && to > from) { args.push('--download-sections', `*${from}-${to}`); job.offset = from; }
+  if (process.env.YTDLP_COOKIES_BROWSER) args.push('--cookies-from-browser', process.env.YTDLP_COOKIES_BROWSER);
+  args.push('--', u.href);
+  const p = spawn(PY, args, { cwd: MEDIA });
+  let err = '';
+  const onLine = line => {
+    const m = line.match(/\[download\]\s+([\d.]+)%/);
+    if (m) job.pct = Math.min(99, Math.round(+m[1]));
+    if (line.startsWith('FILE\t')) {
+      const [, fp, d, ...t] = line.split('\t');
+      job.localPath = fp.trim(); job.localId = path.basename(job.localPath);
+      job.duration = parseFloat(d) || null; job.title = t.join('\t').trim() || `${job.site} video`;
+    }
+  };
+  let buf = '';
+  p.stdout.on('data', d => { buf += d; const parts = buf.split(/\r?\n/); buf = parts.pop(); parts.forEach(onLine); });
+  p.stderr.on('data', d => { err = (err + d).slice(-2000); });
+  p.on('close', async code => {
+    if (buf) onLine(buf);
+    if (code || !job.localPath || !fs.existsSync(job.localPath)) {
+      job.status = 'error';
+      const msg = (err.match(/ERROR: (.*)/) || [])[1] || err.trim().split('\n').pop() || 'download failed';
+      job.error = /login|cookies|rate-limit|private/i.test(msg) && /instagram/i.test(job.site)
+        ? 'Instagram wants a login for this one. Set YTDLP_COOKIES_BROWSER=chrome (or your browser) in .env and restart, while signed in to Instagram in that browser.'
+        : `Couldn't download it: ${msg.slice(0, 300)}`;
+      return;
+    }
+    job.pct = 100;
+    if (demo) { job.fileUri = `demo://${job.localId}`; job.status = 'ready'; return; }
+    job.status = 'gemini';
+    try { Object.assign(job, await toGemini(job.localPath, mimeOf(job.localPath), job.title, key)); }
+    catch (e) { job.geminiError = e.message; }
+    job.status = 'ready';
   });
-  const uploadUrl = start.headers.get('x-goog-upload-url');
-  if (!start.ok || !uploadUrl) {
-    const t = await start.text();
-    return res.status(502).json({ error: `Gemini refused the upload: ${t.slice(0, 300)}` });
-  }
+  p.on('error', e => { job.status = 'error'; job.error = `Couldn't start yt-dlp: ${e.message}`; });
+  res.status(200).json({ job: id });
+}
+const siteName = h => {
+  h = h.replace(/^www\.|^m\.|^vm\./, '');
+  return /tiktok/.test(h) ? 'TikTok' : /twitch/.test(h) ? 'Twitch' : /instagram/.test(h) ? 'Instagram' : /youtu/.test(h) ? 'YouTube' : /(^|\.)x\.com$|twitter/.test(h) ? 'X' : /kick/.test(h) ? 'Kick' : h;
+};
 
-  // 2) stream the browser's bytes straight through
-  const up = await fetch(uploadUrl, {
-    method: 'POST',
-    headers: { 'Content-Length': String(size), 'X-Goog-Upload-Offset': '0', 'X-Goog-Upload-Command': 'upload, finalize' },
-    body: req,
-    duplex: 'half',
+// ---------- Whisper subtitles (free, on this computer) ----------
+let whisperQueue = Promise.resolve();  // one at a time: Whisper already uses every CPU core
+function runWhisper(args) {
+  const run = () => new Promise(resolve => {
+    const p = spawn(PY, [path.join(root, 'whisper_sub.py'), ...args]);
+    let out = '', err = '';
+    const timer = setTimeout(() => p.kill(), 15 * 60 * 1000);
+    p.stdout.on('data', d => { out += d; });
+    p.stderr.on('data', d => { err = (err + d).slice(-3000); });
+    p.on('close', () => {
+      clearTimeout(timer);
+      let r; try { r = JSON.parse(out.trim().split('\n').pop()); } catch { r = { error: `Whisper stopped: ${err.trim().split('\n').pop() || 'no output'}` }; }
+      resolve(r);
+    });
+    p.on('error', e => resolve({ error: `Couldn't start Python: ${e.message}` }));
   });
-  const info = await up.json().catch(() => ({}));
-  if (!up.ok || !info.file) return res.status(502).json({ error: info?.error?.message || 'Upload to Gemini failed' });
+  const job = whisperQueue.then(run);
+  whisperQueue = job.catch(() => {});
+  return job;
+}
+async function whisper(req, res, b) {
+  if (!checkAccess(req, res)) return;
+  if (!process.env.HAS_WHISPER) return res.status(400).json({ error: 'Whisper isn\'t installed. Run:  pip install faster-whisper  and restart the app.' });
+  const start = Number(b.start), end = Number(b.end), src = b.source || {};
+  if (!isFinite(start) || !isFinite(end) || end <= start) return res.status(400).json({ error: 'Clip needs a start and an end.' });
+  if (end - start > 600) return res.status(400).json({ error: 'Subtitles work on clips up to 10 minutes.' });
+  const args = ['--start', String(start), '--end', String(end)];
+  const local = src.localId && mediaPath(src.localId);
+  if (local && fs.existsSync(local)) args.push('--src', local);
+  else if (src.url && /^https?:\/\//.test(src.url)) {
+    if (!process.env.HAS_YTDLP) return res.status(400).json({ error: 'Whisper on links needs yt-dlp. Run:  pip install yt-dlp' });
+    args.push('--url', src.url);
+  } else return res.status(400).json({ error: 'Whisper needs the video on this computer (upload it or paste its link).' });
+  const r = await runWhisper(args);
+  if (r.error) return res.status(502).json({ error: r.error });
+  const lines = wordsToCaptionLines(r.words || [], end - start);
+  res.status(200).json({ demo: false, engine: 'whisper', model: r.model, lines });
+}
 
-  // 3) wait for Gemini to finish processing the video
-  let file = info.file;
-  const deadline = Date.now() + 15 * 60 * 1000;
-  while (file.state === 'PROCESSING' && Date.now() < deadline) {
-    await new Promise(r => setTimeout(r, 4000));
-    const g = await fetch(`${GEMINI}/v1beta/${file.name}`, { headers: { 'x-goog-api-key': key } });
-    file = await g.json();
-  }
-  if (file.state !== 'ACTIVE') return res.status(502).json({ error: `Gemini could not process the file (state: ${file.state || 'unknown'})` });
-  res.status(200).json({ fileUri: file.uri, mimeType: file.mimeType || mime, expires: file.expirationTime });
+// Downloaded and uploaded videos play in the browser straight from ./media (with seeking)
+function serveMedia(req, res, id) {
+  const file = mediaPath(id);
+  if (!file || !fs.existsSync(file)) return res.status(404).end('Not found');
+  const size = fs.statSync(file).size, type = mimeOf(file);
+  const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+  if (!m) { res.writeHead(200, { 'Content-Type': type, 'Content-Length': size, 'Accept-Ranges': 'bytes' }); return fs.createReadStream(file).pipe(res); }
+  let a = m[1] ? +m[1] : size - +m[2], z = m[1] && m[2] ? +m[2] : size - 1;
+  if (!m[1]) z = size - 1;
+  if (a >= size || a > z) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
+  res.writeHead(206, { 'Content-Type': type, 'Content-Length': z - a + 1, 'Content-Range': `bytes ${a}-${z}/${size}`, 'Accept-Ranges': 'bytes' });
+  fs.createReadStream(file, { start: a, end: z }).pipe(res);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -108,6 +228,10 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/image') { req.body = await readJson(req); return await image(req, res); }
     if (url.pathname === '/api/layout') { req.body = await readJson(req); return await layout(req, res); }
     if (url.pathname === '/api/upload' && req.method === 'POST') return await upload(req, res);
+    if (url.pathname === '/api/fetch' && req.method === 'POST') { if (!checkAccess(req, res)) return; return startFetch(req, res, await readJson(req)); }
+    if (url.pathname === '/api/fetch') { const j = jobs.get(url.searchParams.get('job')); return j ? res.status(200).json(j) : res.status(404).json({ error: 'Unknown download' }); }
+    if (url.pathname === '/api/whisper' && req.method === 'POST') return await whisper(req, res, await readJson(req));
+    if (url.pathname.startsWith('/media/')) return serveMedia(req, res, decodeURIComponent(url.pathname.slice(7)));
 
     let p = decodeURIComponent(url.pathname);
     if (p === '/') p = '/index.html';
@@ -128,5 +252,7 @@ server.listen(PORT, () => {
   console.log(`\n  CompilationGPT running at http://localhost:${PORT}`);
   console.log(demo
     ? '  No GEMINI_API_KEY found: running in DEMO mode (sample moments). Add a key to .env or in the app settings.\n'
-    : '  Gemini key loaded. Real analysis is on.\n');
+    : '  Gemini key loaded. Real analysis is on.');
+  console.log(`  Whisper subtitles: ${process.env.HAS_WHISPER ? 'on' : 'off (pip install faster-whisper)'}`);
+  console.log(`  TikTok / Twitch / Instagram links: ${process.env.HAS_YTDLP ? 'on' : 'off (pip install yt-dlp)'}\n`);
 });

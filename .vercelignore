@@ -1,3 +1,5 @@
 server.js
 render.py
 .env
+whisper_sub.py
+media/

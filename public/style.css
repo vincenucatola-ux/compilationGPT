@@ -247,3 +247,6 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
   .style .vb{display:none}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.engine{display:block;margin:14px 0 12px}
+.engine select{width:100%}

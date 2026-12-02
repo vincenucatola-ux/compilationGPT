@@ -18,6 +18,23 @@ node server.js              # open http://localhost:3000
 
 With no key, the app runs in **demo mode**: everything works, but the moments are sample timestamps, clearly labelled. Use it to show the flow; use a real key to show the magic.
 
+### Local extras: free Whisper subtitles + TikTok / Twitch / Instagram links
+
+```bash
+pip install faster-whisper yt-dlp
+node server.js
+```
+
+The startup message says which extras are on.
+
+- **Whisper subtitles (free, runs on your computer).** It has word-level timing, so subtitles follow the voice more tightly than Gemini's. Under Subtitles, *Transcribe with* defaults to **Auto: Whisper first, Gemini as backup**, which keeps your free Gemini quota for finding moments. If either engine fails, Auto tries the other. Whisper works on uploads, downloaded links, and YouTube links (it fetches just that clip's audio). The first run downloads the model (`small`, about 470 MB). Set `WHISPER_MODEL` in `.env` to `base` (faster) or `medium` / `large-v3` (more accurate, slower).
+- **Any link.** Paste TikTok, Twitch (VODs and clips), Instagram Reels, X, Kick and more. The app downloads the video into `media/`, plays it from there, sends it to Gemini when there's a key, and render.py uses it automatically.
+  - Instagram often wants a login. Add `YTDLP_COOKIES_BROWSER=chrome` (or `firefox`, `edge`, `safari`) to `.env` while you're signed in to Instagram in that browser.
+  - Live streams can't be grabbed until they end and the VOD is up.
+- **No Gemini at all?** Uploads and links still play. You can add clips by hand, get Whisper subtitles, and render. Only *Find moments*, *Condense*, picture ideas and facecam detection need Gemini.
+
+The hosted website (Vercel) can't run Whisper or download from other sites. It stays YouTube + Gemini.
+
 ## Two modes
 
 - **Find moments:** pull the best clips that match a request ("funniest moments", "every play by #12").
@@ -25,7 +42,7 @@ With no key, the app runs in **demo mode**: everything works, but the moments ar
 
 ## Using it
 
-1. **Footage:** paste YouTube links (public videos, streams, VODs) or drop video files (Twitch VOD downloads, game film, your own recordings). Add several sources to build one compilation from many videos.
+1. **Footage:** paste YouTube links (public videos, streams, VODs), TikTok / Twitch / Instagram links (local app), or drop video files (Twitch VOD downloads, game film, your own recordings). Add several sources to build one compilation from many videos.
 2. **Ask:** type what you want or tap a preset. Pick how many clips, min/max length, and detail (*High* for sports, where jersey numbers and small details matter).
 3. **Find moments:** long videos are split into sections and scanned in parallel. The best picks across all sources are merged, de-duplicated and ranked.
 4. **Edit:** fix any start or end time, rename, reorder, turn clips off, add your own clip at the playhead. Click a red block on a timeline to jump to it.
@@ -82,10 +99,11 @@ The tool edits footage you supply. Whoever publishes the result is responsible f
 
 ## Roadmap ideas
 
-- Word-by-word karaoke highlighting (needs word-level timing, e.g. a local Whisper pass)
+- Word-by-word karaoke highlighting (Whisper already gives the word timing)
 - Custom brand style: upload your own font and colors
 - Face and subject tracking for smarter 9:16 crops
-- Twitch VOD links plus chat-spike detection as an extra "funny/hype" signal
+- Twitch chat-spike detection as an extra "funny/hype" signal
+- No-Gemini moment finding: Whisper transcript + loudness spikes
 - Batch queue: drop 10 VODs overnight, wake up to 100 shorts
 - Search across a whole channel ("every time he rages at Valorant this month")
 - One-click posting to TikTok, YouTube Shorts and Reels

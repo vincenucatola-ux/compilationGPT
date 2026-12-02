@@ -25,7 +25,7 @@
     <div class="step">
       <h2><span class="n">1</span>Footage</h2>
       <form id="addUrl" class="row">
-        <input id="urlIn" type="url" placeholder="Paste a YouTube link (video, stream, VOD)" autocomplete="off" aria-label="YouTube link">
+        <input id="urlIn" type="url" placeholder="Paste a YouTube link (video, stream, VOD)" autocomplete="off" aria-label="Video link">
         <button type="submit">Add</button>
       </form>
       <label id="drop" class="drop">
@@ -141,6 +141,13 @@
       <p id="subsOffNote" class="muted small">Optional. Turn on to pick a caption style, have AI transcribe your clips, and burn the captions into the render. Your style choice is remembered.</p>
       <div id="subsBody" hidden>
         <div id="styles" class="styles" role="radiogroup" aria-label="Subtitle style"></div>
+        <label id="engineWrap" class="engine" hidden>Transcribe with
+          <select id="subEngine">
+            <option value="auto">Auto: Whisper first, Gemini as backup</option>
+            <option value="whisper">Whisper (free, on this computer)</option>
+            <option value="gemini">Gemini (uses your AI quota)</option>
+          </select>
+        </label>
         <div class="grid2">
           <label>Position
             <select id="subPos"><option value="lower">Lower third</option><option value="center">Center</option><option value="bottom">Bottom</option></select>

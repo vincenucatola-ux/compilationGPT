@@ -9,5 +9,8 @@ export default function handler(req, res) {
     model: DEFAULT_MODEL,
     // File uploads stream through the local server (server.js). Vercel functions cap request bodies at ~4.5 MB.
     uploads: process.env.LOCAL_SERVER === '1',
+    // local extras (server.js checks what's installed): free Whisper subtitles, links from TikTok / Twitch / Instagram
+    whisper: process.env.LOCAL_SERVER === '1' && !!process.env.HAS_WHISPER,
+    links: process.env.LOCAL_SERVER === '1' && !!process.env.HAS_YTDLP,
   });
 }

@@ -19,7 +19,7 @@ const parseTime = v => {
 
 // ---------- persistent settings (this browser only) ----------
 const DEFAULTS = { maxClips: 10, minLen: 8, maxLen: 40, detail: 'standard', order: 'chrono', titles: true, apiKey: '', model: '', aspect: '9:16', fit: 'blur', separate: true, burnTitles: true,
-  subsOn: false, subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
+  subsOn: false, subEngine: 'auto', subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
   mode: 'moments', target: 180, picsOn: false, picStyle: 'cartoon', picMax: 3, layoutOn: false, faceShare: 0.35, vertPreview: true };
 
 // Subtitle looks. Keep in sync with STYLES in render.py and .cs-* in style.css.
@@ -37,6 +37,8 @@ try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('cgpt.setting
 const save = () => { try { localStorage.setItem('cgpt.settings', JSON.stringify(settings)); } catch {} };
 
 const state = { cfg: {}, sources: [], clips: [], prev: null, lastPrompt: '', busy: false, subBusy: false, queue: [], qi: -1, cur: null, openCaps: new Set(), openPics: new Set(), picBusy: false, editBoxes: false, layoutSrcId: null };
+// handle for debugging and automated tests (functions are hoisted; settings via getter since it's reassigned)
+window.cgpt = { state, get settings() { return settings; }, renderAll: (...a) => renderAll(...a), playSingle: (...a) => playSingle(...a) };
 let nextSrc = 1, nextClip = 1, nextPic = 1, picTarget = null;
 
 // ---------- toast ----------
@@ -54,6 +56,8 @@ function toast(msg, { err = false, action = null, ms = 4200 } = {}) {
 async function loadConfig() {
   try { state.cfg = await (await fetch('/api/config')).json(); } catch { state.cfg = {}; }
   updateMode();
+  if (state.cfg.links) $('#urlIn').placeholder = 'YouTube, TikTok, Twitch or Instagram link';
+  renderSubsPanel?.();
   if (state.cfg.locked && !settings.accessCode) {
     $('#settings').showModal();
     toast('This CompilationGPT is private. Enter the access code to use it.', { ms: 7000 });
@@ -145,7 +149,7 @@ $('#addUrl').addEventListener('submit', async e => {
   e.preventDefault();
   const url = $('#urlIn').value;
   const id = ytId(url);
-  if (!id) return toast('That isn\'t a YouTube link I can read. Paste the full video URL.', { err: true });
+  if (!id) return addLink(url.trim());
   if (state.sources.some(s => s.videoId === id)) return toast('That video is already added.');
   const src = { id: 'S' + nextSrc++, kind: 'youtube', videoId: id, url: `https://www.youtube.com/watch?v=${id}`, title: 'Loading title…', duration: null, status: 'ready' };
   state.sources.push(src); $('#urlIn').value = ''; renderSources();
@@ -154,6 +158,41 @@ $('#addUrl').addEventListener('submit', async e => {
   else { src.title = `YouTube video ${id}`; toast('Couldn\'t read the length automatically. Type it into the source card if it\'s long.'); }
   renderSources(); renderTimelines();
 });
+
+// TikTok, Twitch, Instagram, X... : the local app downloads them with yt-dlp, then they work like uploads
+async function addLink(url) {
+  let u; try { u = new URL(url); } catch {}
+  if (!u || !/^https?:$/.test(u.protocol)) return toast('That isn\'t a link I can read. Paste the full video URL.', { err: true });
+  if (!state.cfg.links) {
+    return toast(state.cfg.uploads
+      ? 'TikTok, Twitch and Instagram links need yt-dlp. Run  pip install yt-dlp  and restart the app.'
+      : 'Only YouTube links work on the website. TikTok, Twitch and Instagram links work in the local app (node server.js).', { err: true, ms: 9000 });
+  }
+  if (state.sources.some(s => s.url === u.href)) return toast('That video is already added.');
+  const src = { id: 'S' + nextSrc++, kind: 'file', url: u.href, title: u.hostname.replace(/^www\./, ''), site: '', duration: null, status: 'downloading', pct: 0, mimeType: 'video/mp4' };
+  state.sources.push(src); $('#urlIn').value = ''; renderSources();
+  try {
+    const { job } = await api('/api/fetch', { url: u.href });
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      const r = await fetch(`/api/fetch?job=${encodeURIComponent(job)}`, { headers: authHeaders() });
+      const j = await r.json().catch(() => ({}));
+      if (!state.sources.includes(src)) return;            // removed while downloading
+      src.site = j.site || src.site; src.pct = j.pct || 0;
+      if (j.title) src.title = j.title;
+      if (j.status === 'error') throw new Error(j.error || 'Download failed');
+      if (j.status === 'gemini') src.status = 'processing';
+      if (j.status === 'ready') {
+        Object.assign(src, { localId: j.localId, localPath: j.localPath, fileName: j.localId, fileUri: j.fileUri, mimeType: j.mimeType || 'video/mp4', objectUrl: `/media/${encodeURIComponent(j.localId)}`, duration: j.duration || null, geminiError: j.geminiError || null, status: 'ready' });
+        if (!src.duration) { const v = document.createElement('video'); v.preload = 'metadata'; v.src = src.objectUrl; v.onloadedmetadata = () => { src.duration = v.duration; renderSources(); renderTimelines(); }; }
+        if (j.geminiError) toast(`Downloaded, but Gemini couldn't take it (${j.geminiError}). Whisper subtitles and rendering still work.`, { ms: 9000 });
+        break;
+      }
+      renderSources();
+    }
+  } catch (e) { src.status = 'error'; src.err = e.message; }
+  renderSources(); renderTimelines();
+}
 
 function addFiles(files) {
   for (const f of files) {
@@ -187,7 +226,10 @@ function uploadFile(src) {
   xhr.upload.onprogress = e => { if (e.lengthComputable) { src.pct = Math.round((e.loaded / e.total) * 100); src.status = src.pct < 100 ? 'uploading' : 'processing'; renderSources(); } };
   xhr.onload = () => {
     let r = {}; try { r = JSON.parse(xhr.responseText); } catch {}
-    if (xhr.status === 200 && r.fileUri) { src.fileUri = r.fileUri; src.mimeType = r.mimeType || src.mimeType; src.status = 'ready'; }
+    if (xhr.status === 200 && (r.fileUri || r.localId)) {
+      Object.assign(src, { fileUri: r.fileUri || null, localId: r.localId || null, localPath: r.localPath || null, mimeType: r.mimeType || src.mimeType, geminiError: r.geminiError || null, status: 'ready' });
+      if (r.geminiError) toast(`Saved, but Gemini couldn't take it (${r.geminiError}). Whisper subtitles and rendering still work.`, { ms: 9000 });
+    }
     else { src.status = 'error'; src.err = r.error || 'Upload failed'; }
     renderSources();
   };
@@ -198,11 +240,11 @@ function uploadFile(src) {
 function renderSources() {
   const ul = $('#sources');
   ul.innerHTML = state.sources.map(s => {
-    const st = s.status === 'uploading' ? `Uploading ${s.pct || 0}%` : s.status === 'processing' ? 'Gemini is processing…' : s.status === 'error' ? `<span class="st-err">${esc(s.err)}</span>` : '<span class="st-ok">Ready</span>';
+    const st = s.status === 'uploading' ? `Uploading ${s.pct || 0}%` : s.status === 'downloading' ? `Downloading ${s.pct || 0}%` : s.status === 'processing' ? 'Gemini is processing…' : s.status === 'error' ? `<span class="st-err">${esc(s.err)}</span>` : '<span class="st-ok">Ready</span>';
     return `<li class="src" data-id="${esc(s.id)}">
       <span class="tag">${esc(s.id)}</span>
       <div><div class="t" title="${esc(s.title)}">${esc(s.title)}</div>
-        <div class="meta"><span>${s.kind === 'youtube' ? 'YouTube' : 'File'}</span>
+        <div class="meta"><span>${s.kind === 'youtube' ? 'YouTube' : s.site || (s.url ? 'Link' : 'File')}</span>
         <input class="durIn" value="${s.duration ? fmt(s.duration) : ''}" placeholder="length" aria-label="Length of ${esc(s.id)}"> ${st}</div></div>
       <button class="x ghost" type="button" aria-label="Remove ${esc(s.id)}">✕</button></li>`;
   }).join('');
@@ -281,7 +323,7 @@ const bind = (id, key, num) => {
 };
 bind('maxClips', 'maxClips', 1); bind('minLen', 'minLen', 1); bind('maxLen', 'maxLen', 1);
 bind('detail', 'detail'); bind('order', 'order'); bind('titles', 'titles'); bind('apiKey', 'apiKey'); bind('model', 'model'); bind('accessCode', 'accessCode');
-bind('aspect', 'aspect'); bind('fit', 'fit'); bind('separate', 'separate'); bind('burnTitles', 'burnTitles');
+bind('subEngine', 'subEngine'); bind('aspect', 'aspect'); bind('fit', 'fit'); bind('separate', 'separate'); bind('burnTitles', 'burnTitles');
 $('#order').addEventListener('change', () => { if (state.clips.length) { orderClips(); renderAll(); } });
 $('#openSettings').onclick = () => $('#settings').showModal();
 
@@ -311,7 +353,9 @@ async function findMoments() {
   if (prompt.includes('#__')) return toast('Fill in the player\'s number and team in the request.', { err: true });
   if (!condense && settings.minLen >= settings.maxLen) return toast('Min seconds must be less than max seconds.', { err: true });
 
-  const tasks = ready.flatMap(src => windowsFor(src).map(w => ({ src, ...w })));
+  const scannable = ready.filter(s => s.kind === 'youtube' || s.fileUri);
+  if (!scannable.length) return toast('Finding moments needs Gemini, and none of this footage reached Gemini. You can still add clips by hand and use Whisper subtitles.', { err: true, ms: 9000 });
+  const tasks = scannable.flatMap(src => windowsFor(src).map(w => ({ src, ...w })));
   // condense: share the target length across sections by how long each section is
   const known = tasks.every(t => t.start != null);
   const totalLen = known ? tasks.reduce((a, t) => a + (t.end - t.start), 0) : 0;
@@ -712,6 +756,7 @@ $('#subsOn').addEventListener('change', () => { renderAll(); refreshSub(); });
 ['subPos', 'subSize'].forEach(id => $('#' + id).addEventListener('change', refreshSub));
 
 function renderSubsPanel() {
+  $('#engineWrap').hidden = !state.cfg.whisper;
   $('#subsPanel').hidden = !state.clips.length;
   $('#subsOn').checked = settings.subsOn;
   $('#subsOnLabel').textContent = settings.subsOn ? 'On' : 'Off';
@@ -732,31 +777,43 @@ function renderSubsPanel() {
 $('#genSubs').onclick = () => transcribe(state.clips.filter(c => c.on && !c.captions?.length));
 $('#redoSubs').onclick = () => transcribe(state.clips.filter(c => c.on), true);
 
+// Which subtitle engines to try, in order. Auto puts free local Whisper first (saves Gemini's free quota
+// for finding moments) and falls back to the other engine if one fails.
+function enginesFor(src) {
+  const w = state.cfg.whisper && (src.localId || src.url) ? ['whisper'] : [];
+  const g = src.kind === 'youtube' || src.fileUri ? ['gemini'] : [];
+  if (settings.subEngine === 'whisper') return w.length ? w : g;
+  if (settings.subEngine === 'gemini') return g.length ? [...g, ...w] : w;
+  return [...w, ...g];
+}
+
 async function transcribe(list, redo = false) {
   if (!list.length || state.subBusy) return;
   state.subBusy = true; let done = 0, fails = [], demo = false;
   const status = () => { $('#subsStatus').textContent = `${done} of ${list.length} transcribed`; };
   list.forEach(c => (c.capBusy = true)); renderAll(); status();
+  const used = new Set();
   await pool(list, 3, async c => {
     const src = srcOf(c);
     try {
       if (!src || src.status !== 'ready') throw new Error('source not ready');
-      const r = await fetch('/api/captions', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({
-          source: src.kind === 'youtube' ? { kind: 'youtube', url: src.url } : { kind: 'file', fileUri: src.fileUri, mimeType: src.mimeType },
-          start: c.start, end: c.end, title: c.title, model: settings.model || undefined,
-        }),
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-      demo = demo || d.demo;
-      c.captions = d.lines;
+      let lastErr;
+      for (const engine of enginesFor(src)) {
+        try {
+          const d = engine === 'whisper'
+            ? await api('/api/whisper', { source: src.localId ? { localId: src.localId } : { url: src.url }, start: c.start, end: c.end })
+            : await api('/api/captions', { source: srcBody(src), start: c.start, end: c.end, title: c.title, model: settings.model || undefined });
+          demo = demo || d.demo; c.captions = d.lines; c.capEngine = engine; used.add(engine); lastErr = null;
+          break;
+        } catch (e) { lastErr = e; }
+      }
+      if (lastErr) throw lastErr;
     } catch (e) { fails.push(`${c.title}: ${e.message}`); }
     c.capBusy = false; done++; status(); renderClips(); renderSubsPanel();
   });
   state.subBusy = false;
-  $('#subsStatus').textContent = fails.length ? `${fails.length} failed` : demo ? 'Done (demo text)' : 'Done';
+  const by = [...used].map(e => e === 'whisper' ? 'Whisper' : 'Gemini').join(' + ');
+  $('#subsStatus').textContent = fails.length ? `${fails.length} failed` : demo ? 'Done (demo text)' : `Done${by ? ` with ${by}` : ''}`;
   if (fails.length) toast(fails[0], { err: true, ms: 8000 });
   else if (demo) toast('Demo mode: placeholder subtitles. Add a Gemini key for real transcripts.', { ms: 6000 });
   renderAll(); refreshSub();
@@ -812,7 +869,11 @@ function renderPicsPanel() {
 $('#suggestPics').onclick = () => suggestPictures(state.clips.filter(c => c.on && !c.pics?.length));
 $('#genPics').onclick = () => makePictures(state.clips.filter(c => c.on).flatMap(c => (c.pics || []).filter(p => !p.img).map(p => [c, p])));
 
-const srcBody = src => src.kind === 'youtube' ? { kind: 'youtube', url: src.url } : { kind: 'file', fileUri: src.fileUri, mimeType: src.mimeType };
+const srcBody = src => {
+  if (src.kind === 'youtube') return { kind: 'youtube', url: src.url };
+  if (!src.fileUri) throw new Error('this video never reached Gemini' + (src.geminiError ? ` (${src.geminiError})` : ''));
+  return { kind: 'file', fileUri: src.fileUri, mimeType: src.mimeType };
+};
 async function api(path, body) {
   const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
@@ -1076,7 +1137,7 @@ function exportData() {
       subtitles: { enabled: !!settings.subsOn && on.some(c => c.captions?.length), style: settings.subStyle, position: settings.subPos, size: settings.subSize },
       layout: { enabled: !!settings.layoutOn, faceShare: Number(settings.faceShare) || 0.35 },
     },
-    sources: state.sources.filter(s => on.some(c => c.sourceId === s.id)).map(s => ({ id: s.id, kind: s.kind, title: s.title, url: s.url || null, fileName: s.fileName || null, duration: s.duration ? Math.round(s.duration) : null, layout: s.layout?.face ? { face: s.layout.face, game: s.layout.game || { x: 0, y: 0, w: 1, h: 1 } } : null })),
+    sources: state.sources.filter(s => on.some(c => c.sourceId === s.id)).map(s => ({ id: s.id, kind: s.kind, title: s.title, url: s.url || null, fileName: s.fileName || null, localPath: s.localPath || null, duration: s.duration ? Math.round(s.duration) : null, layout: s.layout?.face ? { face: s.layout.face, game: s.layout.game || { x: 0, y: 0, w: 1, h: 1 } } : null })),
     clips: on.map((c, i) => ({ n: i + 1, sourceId: c.sourceId, start: c.start, end: c.end, title: c.title, reason: c.reason, category: c.category, score: c.score, captions: c.captions || [], pics: settings.picsOn ? (c.pics || []).filter(p => p.img).map(p => ({ at: p.at, dur: p.dur, idea: p.idea, data: p.img })) : [] })),
   };
 }
@@ -1133,3 +1194,4 @@ renderMode();
 renderAll();
 refreshSub();
 }
+

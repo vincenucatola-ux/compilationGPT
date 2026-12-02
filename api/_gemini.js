@@ -69,7 +69,12 @@ async function gemini(model, body, key) {
       });
       const data = await r.json().catch(() => ({}));
       if (r.ok) return { data, model: m };
-      const msg = data?.error?.message || `Gemini returned HTTP ${r.status}`;
+      let msg = data?.error?.message || `Gemini returned HTTP ${r.status}`;
+      // Gemini says "The caller does not have permission" when it isn't allowed to watch a YouTube video
+      const yt = JSON.stringify(body.contents || '').match(/youtube\.com|youtu\.be/);
+      if (r.status === 403 && yt && /caller does not have permission/i.test(msg)) {
+        msg = 'Gemini can\'t open this YouTube video. It only works with public videos: private, unlisted, members-only, age-restricted, region-blocked or deleted videos (and streams that are still live) are off limits. Try another link, or download the video and upload the file instead.';
+      }
       last = Object.assign(new Error(msg), { status: r.status });
       if (r.status === 404) break;                       // model name not available: next model
       if (!transient(r.status, msg)) throw last;           // real error (bad key, bad request): stop

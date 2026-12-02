@@ -19,7 +19,8 @@ const parseTime = v => {
 
 // ---------- persistent settings (this browser only) ----------
 const DEFAULTS = { maxClips: 10, minLen: 8, maxLen: 40, detail: 'standard', order: 'chrono', titles: true, apiKey: '', model: '', aspect: '9:16', fit: 'blur', separate: true, burnTitles: true,
-  subsOn: false, subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '' };
+  subsOn: false, subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
+  mode: 'moments', target: 180, picsOn: false, picStyle: 'cartoon', picMax: 3, layoutOn: false, faceShare: 0.35, vertPreview: true };
 
 // Subtitle looks. Keep in sync with STYLES in render.py and .cs-* in style.css.
 const SUB_STYLES = {
@@ -35,8 +36,8 @@ let settings = { ...DEFAULTS };
 try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('cgpt.settings') || '{}') }; } catch {}
 const save = () => { try { localStorage.setItem('cgpt.settings', JSON.stringify(settings)); } catch {} };
 
-const state = { cfg: {}, sources: [], clips: [], prev: null, lastPrompt: '', busy: false, subBusy: false, queue: [], qi: -1, cur: null, openCaps: new Set() };
-let nextSrc = 1, nextClip = 1;
+const state = { cfg: {}, sources: [], clips: [], prev: null, lastPrompt: '', busy: false, subBusy: false, queue: [], qi: -1, cur: null, openCaps: new Set(), openPics: new Set(), picBusy: false, editBoxes: false, layoutSrcId: null };
+let nextSrc = 1, nextClip = 1, nextPic = 1, picTarget = null;
 
 // ---------- toast ----------
 let toastTimer;
@@ -233,11 +234,40 @@ const PRESETS = [
   ['Player highlights + lowlights', 'Every play involving #__ on [team]. Mark great plays as "highlight" and mistakes (drops, missed tackles, penalties, turnovers) as "lowlight".'],
   ['Best one-liners', 'The best quotable one-liners and hot takes, cut so each line lands cleanly.'],
 ];
-$('#presets').innerHTML = PRESETS.map((p, i) => `<button type="button" data-i="${i}">${esc(p[0])}</button>`).join('');
+const CONDENSE_PRESETS = [
+  ['Best lines of a speech', 'Keep the most powerful and quotable lines, with just enough setup that the message still flows.'],
+  ['The story only', 'Keep the main story from beginning to end. Cut side comments, crowd reactions and tangents.'],
+  ['Key arguments', 'Keep each main argument and its single strongest supporting line.'],
+  ['Emotional peaks', 'Keep the most emotional and inspiring moments, in order.'],
+];
+const presetList = () => (settings.mode === 'condense' ? CONDENSE_PRESETS : PRESETS);
+function renderPresets() { $('#presets').innerHTML = presetList().map((p, i) => `<button type="button" data-i="${i}">${esc(p[0])}</button>`).join(''); }
 $('#presets').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  $('#prompt').value = PRESETS[b.dataset.i][1]; $('#prompt').focus();
-  if (PRESETS[b.dataset.i][1].includes('#__')) { const ta = $('#prompt'); const i = ta.value.indexOf('#__') + 1; ta.setSelectionRange(i, i + 2); }
+  const text = presetList()[b.dataset.i][1];
+  $('#prompt').value = text; $('#prompt').focus();
+  if (text.includes('#__')) { const ta = $('#prompt'); const i = ta.value.indexOf('#__') + 1; ta.setSelectionRange(i, i + 2); }
+});
+
+// ---------- mode: find moments, or condense a long video ----------
+function renderMode() {
+  const c = settings.mode === 'condense';
+  document.querySelectorAll('.modes button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === settings.mode)));
+  $('#momentOpts').hidden = c; $('#orderWrap').hidden = c; $('#targetWrap').hidden = !c;
+  $('#prompt').placeholder = c
+    ? 'Optional: what to keep. e.g. His most famous lines and the story about the stolen bike.'
+    : 'e.g. Every catch and every drop by #12. Label which are highlights and which are lowlights.';
+  renderPresets(); updateButtons();
+}
+$('.modes').addEventListener('click', e => {
+  const b = e.target.closest('button[data-mode]'); if (!b) return;
+  settings.mode = b.dataset.mode; save(); renderMode();
+});
+$('#target').value = fmt(settings.target, true);
+$('#target').addEventListener('change', e => {
+  const v = parseTime(e.target.value);
+  if (!isFinite(v) || v < 15) { toast('Use a length like 3:00 (at least 0:15).', { err: true }); e.target.value = fmt(settings.target, true); return; }
+  settings.target = Math.round(v); save(); e.target.value = fmt(settings.target, true);
 });
 
 // ---------- settings fields ----------
@@ -276,11 +306,17 @@ async function findMoments() {
   const ready = state.sources.filter(s => s.status === 'ready');
   if (!state.sources.length) return toast('Add a YouTube link or a video file first.', { err: true });
   if (!ready.length) return toast('Wait for your footage to finish uploading.', { err: true });
-  if (!prompt) { $('#prompt').focus(); return toast('Say what you want, for example "funniest moments".', { err: true }); }
+  const condense = settings.mode === 'condense';
+  if (!prompt && !condense) { $('#prompt').focus(); return toast('Say what you want, for example "funniest moments".', { err: true }); }
   if (prompt.includes('#__')) return toast('Fill in the player\'s number and team in the request.', { err: true });
-  if (settings.minLen >= settings.maxLen) return toast('Min seconds must be less than max seconds.', { err: true });
+  if (!condense && settings.minLen >= settings.maxLen) return toast('Min seconds must be less than max seconds.', { err: true });
 
   const tasks = ready.flatMap(src => windowsFor(src).map(w => ({ src, ...w })));
+  // condense: share the target length across sections by how long each section is
+  const known = tasks.every(t => t.start != null);
+  const totalLen = known ? tasks.reduce((a, t) => a + (t.end - t.start), 0) : 0;
+  tasks.forEach(t => { t.budget = known && totalLen ? settings.target * (t.end - t.start) / totalLen : settings.target / tasks.length; });
+  if (condense && known && totalLen && settings.target >= totalLen * 0.9) return toast(`The video is only ${fmt(totalLen, true)} long. Pick a shorter target length.`, { err: true });
   const want = Math.max(1, Math.min(40, settings.maxClips || 10));
   const per = tasks.length === 1 ? Math.min(20, want + 3) : Math.min(12, Math.max(3, Math.ceil((want * 1.6) / tasks.length)));
 
@@ -294,8 +330,9 @@ async function findMoments() {
         method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           source: t.src.kind === 'youtube' ? { kind: 'youtube', url: t.src.url } : { kind: 'file', fileUri: t.src.fileUri, mimeType: t.src.mimeType },
-          prompt, start: t.start, end: t.end, maxClips: per, minLen: settings.minLen, maxLen: settings.maxLen,
+          prompt, start: t.start, end: t.end, maxClips: condense ? 20 : per, minLen: settings.minLen, maxLen: settings.maxLen,
           detail: settings.detail, model: settings.model || undefined,
+          mode: condense ? 'condense' : 'moments', budget: Math.round(t.budget),
         }),
       });
       const data = await r.json().catch(() => ({}));
@@ -304,7 +341,7 @@ async function findMoments() {
       for (const c of data.clips) found.push({ ...c, sourceId: t.src.id });
     } catch (e) { errors.push(`${t.src.id}${t.start != null ? ' ' + fmt(t.start) : ''}: ${e.message}`); }
     done++;
-    setProg(done / tasks.length, `Scanned ${done} of ${tasks.length} section${tasks.length > 1 ? 's' : ''} · ${found.length} candidate moments`);
+    setProg(done / tasks.length, `Scanned ${done} of ${tasks.length} section${tasks.length > 1 ? 's' : ''} · ${found.length} ${condense ? 'segments kept' : 'candidate moments'}`);
   });
 
   state.busy = false;
@@ -314,6 +351,8 @@ async function findMoments() {
     if (errors.length) toast(errors[0], { err: true, ms: 9000 });
     return;
   }
+
+  if (condense) return finishCondense(found, prompt, errors, demo);
 
   // de-duplicate overlapping picks (keep the higher score), then keep the best N
   found.sort((a, b) => b.score - a.score);
@@ -329,6 +368,30 @@ async function findMoments() {
   setProg(1, `Found ${state.clips.length} clips${demo ? ' (demo samples)' : ''}${errors.length ? ` · ${errors.length} section${errors.length > 1 ? 's' : ''} failed` : ''}.`);
   if (errors.length) toast(`Some sections failed: ${errors[0]}`, { err: true, ms: 8000 });
   else if (demo) toast('Demo mode: these are sample timestamps. Add a Gemini key in Settings for real analysis.', { ms: 7000 });
+  renderAll();
+}
+function finishCondense(found, prompt, errors, demo) {
+  const idx = id => state.sources.findIndex(s => s.id === id);
+  found.sort((a, b) => idx(a.sourceId) - idx(b.sourceId) || a.start - b.start);
+  const segs = [];
+  for (const c of found) { // join segments that overlap or touch
+    const p = segs[segs.length - 1];
+    if (p && p.sourceId === c.sourceId && c.start <= p.end + 0.5) { p.end = Math.max(p.end, c.end); p.score = Math.max(p.score, c.score); continue; }
+    segs.push({ ...c });
+  }
+  const total = () => segs.reduce((a, c) => a + (c.end - c.start), 0);
+  while (segs.length > 1 && total() > settings.target * 1.15) { // over budget: drop the least essential
+    let k = 0; segs.forEach((c, i) => { if (c.score < segs[k].score) k = i; }); segs.splice(k, 1);
+  }
+  state.prev = state.clips.length ? state.clips : null;
+  state.clips = segs.map(c => ({ ...c, id: nextClip++, on: true }));
+  state.lastPrompt = prompt || 'Condensed cut';
+  // a condensed cut plays as one continuous video: no title cards between segments
+  settings.titles = false; settings.burnTitles = false; save();
+  $('#titles').checked = false; $('#burnTitles').checked = false;
+  setProg(1, `Condensed to ${segs.length} segments · ${fmt(total(), true)} (target ${fmt(settings.target, true)})${demo ? ' (demo samples)' : ''}${errors.length ? ` · ${errors.length} section${errors.length > 1 ? 's' : ''} failed` : ''}.`);
+  if (errors.length) toast(`Some sections failed: ${errors[0]}`, { err: true, ms: 8000 });
+  else toast('Condensed in order. Title cards are off so it plays as one video. Hit Play compilation to watch it.', { ms: 7000 });
   renderAll();
 }
 function setProg(f, text) { $('#progBar').style.width = `${Math.round(f * 100)}%`; $('#progText').textContent = text; }
@@ -361,6 +424,7 @@ function renderClips() {
           <span class="score">${Number(c.score).toFixed(1)}/10</span>
         </div>
         ${settings.subsOn ? capEditor(c) : ''}
+        ${settings.picsOn ? picEditor(c) : ''}
       </div>
       <div class="acts">
         <button class="play" data-a="play" aria-label="Preview clip ${i + 1}">Play</button>
@@ -390,13 +454,54 @@ function capEditor(c) {
     </div></details>`;
 }
 
+function picEditor(c) {
+  const pics = c.pics || [];
+  const made = pics.filter(p => p.img).length;
+  const label = c.picBusy ? 'Finding picture spots…' : pics.length ? `Pictures · ${pics.length} (${made} ready)` : 'No pictures yet';
+  const rows = pics.map((p, i) => `<div class="pe" data-i="${i}">
+      <div class="th" ${p.img ? `style="background-image:url('${p.img}')"` : ''}>${p.img ? '' : p.busy ? 'Making…' : 'No image'}</div>
+      <input class="p-at" value="${p.at.toFixed(1)}" inputmode="decimal" aria-label="Picture ${i + 1} appears at (seconds into clip)" title="Appears at (s)">
+      <input class="p-dur" value="${p.dur.toFixed(1)}" inputmode="decimal" aria-label="Picture ${i + 1} stays for (seconds)" title="Stays for (s)">
+      <input class="p-idea" value="${esc(p.idea)}" aria-label="Picture ${i + 1} idea">
+      <div class="pacts">
+        <button type="button" class="ghost" data-p="gen" ${p.busy ? 'disabled' : ''}>${p.img ? 'Remake with AI' : 'Make with AI'}</button>
+        <button type="button" class="ghost" data-p="upload">Upload</button>
+        <button type="button" class="ghost" data-p="del" aria-label="Delete picture ${i + 1}">Delete</button>
+      </div></div>`).join('');
+  return `<details class="picedit"${state.openPics.has(c.id) ? ' open' : ''}>
+    <summary>${label}</summary>
+    ${pics.length ? '<p class="muted small" style="margin:6px 0 0">Appears at (s) · stays for (s) · what it shows</p>' : ''}
+    ${rows}
+    <div class="capbtns">
+      <button type="button" class="ghost sm" data-p="add">Add picture</button>
+      <button type="button" class="ghost sm" data-p="suggest" ${c.picBusy || state.picBusy ? 'disabled' : ''}>${pics.length ? 'Suggest again' : 'Suggest for this clip'}</button>
+    </div></details>`;
+}
+
 $('#clips').addEventListener('toggle', e => {
-  const d = e.target; if (!d.classList?.contains('capedit')) return;
-  const id = Number(d.closest('.clip').dataset.id);
-  d.open ? state.openCaps.add(id) : state.openCaps.delete(id);
+  const d = e.target, li = d.closest?.('.clip'); if (!li) return;
+  const id = Number(li.dataset.id);
+  const set = d.classList.contains('capedit') ? state.openCaps : d.classList.contains('picedit') ? state.openPics : null;
+  if (set) d.open ? set.add(id) : set.delete(id);
 }, true);
 
 $('#clips').addEventListener('click', e => {
+  const pb = e.target.closest('button[data-p]');
+  if (pb) {
+    const c = state.clips.find(x => x.id === Number(pb.closest('.clip').dataset.id));
+    state.openPics.add(c.id);
+    const i = Number(pb.closest('.pe')?.dataset.i), act = pb.dataset.p;
+    if (act === 'del') c.pics.splice(i, 1);
+    if (act === 'add') {
+      c.pics = c.pics || [];
+      const cur = currentPos(), here = state.cur?.clip === c && cur ? cur.t - c.start : 1;
+      c.pics.push({ id: nextPic++, at: Math.max(0, Math.min(c.end - c.start - 1, Math.round(here * 10) / 10)), dur: 2, idea: 'Describe the picture', prompt: '', img: null });
+    }
+    if (act === 'upload') { picTarget = { clip: c, i }; $('#picFile').click(); return; }
+    if (act === 'gen') return makePictures([[c, c.pics[i]]]);
+    if (act === 'suggest') return suggestPictures([c]);
+    return renderAll();
+  }
   const cb = e.target.closest('button[data-c]');
   if (cb) {
     const c = state.clips.find(x => x.id === Number(cb.closest('.clip').dataset.id));
@@ -425,6 +530,16 @@ $('#clips').addEventListener('change', e => {
   const li = e.target.closest('.clip'); if (!li) return;
   const c = state.clips.find(x => x.id === Number(li.dataset.id));
   if (e.target.classList.contains('ttl')) { c.title = e.target.value.trim() || c.title; return renderExport(); }
+  const pe = e.target.closest('.pe');
+  if (pe) { // picture edit
+    const p = c.pics[Number(pe.dataset.i)];
+    if (e.target.classList.contains('p-idea')) { const v = e.target.value.trim(); if (v && v !== p.idea) { p.idea = v; p.prompt = ''; } return renderClips(); }
+    const n = parseFloat(e.target.value);
+    if (!isFinite(n)) { toast('Use seconds, like 2.5', { err: true }); return renderClips(); }
+    if (e.target.classList.contains('p-at')) p.at = Math.max(0, Math.min(c.end - c.start - 0.5, n)); else p.dur = Math.max(0.5, Math.min(8, n));
+    c.pics.sort((a, b) => a.at - b.at);
+    return renderClips();
+  }
   const cl = e.target.closest('.cl');
   if (cl) { // subtitle line edit
     const l = c.captions[Number(cl.dataset.i)];
@@ -445,9 +560,11 @@ $('#clips').addEventListener('change', e => {
     c.start = Math.max(0, v);
     // keep subtitles glued to the words: they are timed from the clip start
     if (c.captions) c.captions = c.captions.map(l => ({ ...l, start: l.start - shift, end: l.end - shift })).filter(l => l.end > 0).map(l => ({ ...l, start: Math.max(0, l.start) }));
+    if (c.pics) c.pics = c.pics.map(p => ({ ...p, at: p.at - shift })).filter(p => p.at + p.dur > 0).map(p => ({ ...p, at: Math.max(0, p.at) }));
   } else c.end = v;
   if (c.end <= c.start) c.end = c.start + 1;
   if (c.captions) c.captions = c.captions.filter(l => l.start < c.end - c.start);
+  if (c.pics) c.pics = c.pics.filter(p => p.at < c.end - c.start);
   renderAll();
 });
 
@@ -514,12 +631,14 @@ async function playRange(src, start, end, clip) {
     const p = currentPos(); if (!p) return;
     moveHead(p);
     updateSub(p);
+    updatePic(p);
+    syncMirror(p);
     const cur = state.cur;
     if (!cur || guard !== endedGuard) return;
     if (!cur.armed && p.t >= cur.start - 1.5 && (!cur.end || p.t < cur.end)) cur.armed = true;
     if (cur.armed && cur.end && p.t >= cur.end - 0.08) clipEnded();
   }, 150);
-  renderClips(); renderTimelines(); updateNow(); updateButtons();
+  renderClips(); renderTimelines(); updateNow(); updateButtons(); applyVert(); placeBoxes(); picKey = '';
 }
 
 function currentPos() {
@@ -548,7 +667,7 @@ function clipEnded() {
   state.cur = state.cur ? { ...state.cur, end: null } : null;
   updateNow(); updateButtons();
 }
-function pauseAll() { clearInterval(tick); try { yt?.pauseVideo(); } catch {} vid.pause(); }
+function pauseAll() { clearInterval(tick); try { yt?.pauseVideo(); } catch {} try { ytm?.pauseVideo(); } catch {} vid.pause(); }
 function playSingle(c) { state.queue = []; state.qi = -1; playRange(srcOf(c), c.start, c.end, c); }
 function playQueued() { const c = state.queue[state.qi]; playRange(srcOf(c), c.start, c.end, c); }
 const srcOf = c => state.sources.find(s => s.id === c.sourceId);
@@ -560,7 +679,7 @@ $('#playAll').onclick = () => {
 };
 $('#next').onclick = () => { if (state.qi >= 0 && state.qi < state.queue.length - 1) { state.qi++; playQueued(); } };
 $('#prev').onclick = () => { if (state.qi > 0) { state.qi--; playQueued(); } };
-$('#stop').onclick = () => { endedGuard++; pauseAll(); state.queue = []; state.qi = -1; state.cur = null; $('#cap').hidden = true; $('#sub').hidden = true; subKey = ''; renderAll(); };
+$('#stop').onclick = () => { endedGuard++; pauseAll(); state.queue = []; state.qi = -1; state.cur = null; $('#cap').hidden = true; $('#sub').hidden = true; $('#pic').hidden = true; subKey = ''; picKey = ''; renderAll(); };
 vid.addEventListener('ended', () => { if (state.cur?.src.kind === 'file' && state.cur.armed) clipEnded(); });
 
 function updateNow() {
@@ -662,17 +781,303 @@ function updateSub(p) {
 }
 function refreshSub() { subKey = ''; updateSub(currentPos()); $('#cap').classList.toggle('top', settings.subsOn); }
 
+// ---------- pictures ----------
+const PIC_STYLES = {
+  cartoon: 'bold cartoon illustration, thick outlines, bright flat colors',
+  sticker: 'meme sticker with a thick white outline, exaggerated expression, glossy',
+  comic: 'comic book panel, halftone dots, dramatic action lines',
+  photo: 'realistic photo, dramatic lighting, shallow depth of field',
+  vintage: 'vintage engraving, like an old newspaper or history book illustration',
+  emoji: '3D emoji-style render, glossy, simple shapes',
+};
+bind('picsOn', 'picsOn'); bind('picStyle', 'picStyle'); bind('picMax', 'picMax', 1);
+$('#picsOn').addEventListener('change', () => { renderAll(); subKey = ''; picKey = ''; });
+
+function renderPicsPanel() {
+  $('#picsPanel').hidden = !state.clips.length;
+  $('#picsOn').checked = settings.picsOn;
+  $('#picsOnLabel').textContent = settings.picsOn ? 'On' : 'Off';
+  $('#picsOffNote').hidden = settings.picsOn;
+  $('#picsBody').hidden = !settings.picsOn;
+  const on = state.clips.filter(c => c.on);
+  const noSpots = on.filter(c => !c.pics?.length);
+  const waiting = on.flatMap(c => (c.pics || []).filter(p => !p.img));
+  const sb = $('#suggestPics');
+  sb.disabled = state.picBusy || !noSpots.length;
+  sb.textContent = state.picBusy ? 'Working…' : noSpots.length ? `Suggest pictures (${noSpots.length} clip${noSpots.length > 1 ? 's' : ''})` : 'Every clip has picture spots';
+  const gb = $('#genPics');
+  gb.disabled = state.picBusy || !waiting.length;
+  gb.textContent = waiting.length ? `Make ${waiting.length} with AI` : 'Make all with AI';
+}
+$('#suggestPics').onclick = () => suggestPictures(state.clips.filter(c => c.on && !c.pics?.length));
+$('#genPics').onclick = () => makePictures(state.clips.filter(c => c.on).flatMap(c => (c.pics || []).filter(p => !p.img).map(p => [c, p])));
+
+const srcBody = src => src.kind === 'youtube' ? { kind: 'youtube', url: src.url } : { kind: 'file', fileUri: src.fileUri, mimeType: src.mimeType };
+async function api(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+
+async function suggestPictures(list) {
+  if (!list.length || state.picBusy) return;
+  state.picBusy = true; let done = 0, demo = false; const fails = [];
+  list.forEach(c => { c.picBusy = true; state.openPics.add(c.id); }); renderAll();
+  await pool(list, 3, async c => {
+    try {
+      const src = srcOf(c);
+      if (!src || src.status !== 'ready') throw new Error('source not ready');
+      const d = await api('/api/cues', { source: srcBody(src), start: c.start, end: c.end, max: settings.picMax, style: PIC_STYLES[settings.picStyle], model: settings.model || undefined });
+      demo = demo || d.demo;
+      const keep = (c.pics || []).filter(p => p.img); // pictures already made stay
+      c.pics = keep.concat(d.cues.filter(q => !keep.some(k => Math.abs(k.at - q.at) < 1)).map(q => ({ id: nextPic++, ...q, img: null }))).sort((a, b) => a.at - b.at);
+    } catch (e) { fails.push(`${c.title}: ${e.message}`); }
+    c.picBusy = false; done++;
+    $('#picsStatus').textContent = `${done} of ${list.length} clips checked`;
+    renderClips(); renderPicsPanel();
+  });
+  state.picBusy = false;
+  const n = list.reduce((a, c) => a + (c.pics?.length || 0), 0);
+  $('#picsStatus').textContent = fails.length ? `${fails.length} failed` : `${n} picture spot${n === 1 ? '' : 's'} found${demo ? ' (demo)' : ''}`;
+  if (fails.length) toast(fails[0], { err: true, ms: 8000 });
+  else if (n) toast('Picture spots added under each clip. Make them with AI, or upload your own.', { ms: 6000 });
+  renderAll();
+}
+
+async function makePictures(pairs) {
+  pairs = pairs.filter(([, p]) => p && !p.busy);
+  if (!pairs.length) return;
+  state.picBusy = true; let done = 0; const fails = [];
+  pairs.forEach(([c, p]) => { p.busy = true; state.openPics.add(c.id); }); renderAll();
+  await pool(pairs, 2, async ([c, p]) => {
+    try {
+      const d = await api('/api/image', { prompt: `${p.prompt || p.idea}. Style: ${PIC_STYLES[settings.picStyle]}.`, aspect: '1:1' });
+      p.img = await rasterize(`data:${d.mime};base64,${d.data}`);
+    } catch (e) { fails.push(e.message); }
+    p.busy = false; done++;
+    $('#picsStatus').textContent = `${done} of ${pairs.length} pictures made`;
+    renderClips(); renderPicsPanel();
+  });
+  state.picBusy = false;
+  if (fails.length) toast(fails[0], { err: true, ms: 9000 });
+  renderAll(); picKey = '';
+}
+
+// every picture becomes a PNG at most 720 px on its long side (keeps clips.json small)
+function rasterize(url, max = 720) {
+  return new Promise((res, rej) => {
+    const im = new Image();
+    im.onload = () => {
+      const k = Math.min(1, max / Math.max(im.naturalWidth || max, im.naturalHeight || max));
+      const cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round((im.naturalWidth || max) * k)); cv.height = Math.max(1, Math.round((im.naturalHeight || max) * k));
+      cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+      res(cv.toDataURL('image/png'));
+    };
+    im.onerror = () => rej(new Error('That image could not be read.'));
+    im.src = url;
+  });
+}
+$('#picFile').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f || !picTarget) return;
+  if (!f.type.startsWith('image/')) return toast('Pick an image file (PNG, JPG, GIF, WebP).', { err: true });
+  try {
+    const url = URL.createObjectURL(f);
+    const p = picTarget.clip.pics[picTarget.i];
+    p.img = await rasterize(url); URL.revokeObjectURL(url);
+    if (p.idea === 'Describe the picture') p.idea = f.name.replace(/\.[^.]+$/, '');
+    renderAll(); picKey = '';
+  } catch (err) { toast(err.message, { err: true }); }
+});
+
+// live overlay in the player
+let picKey = '';
+function updatePic(p) {
+  const el = $('#pic'), c = state.cur?.clip;
+  const rel = p && c ? p.t - c.start : -1;
+  const pic = settings.picsOn && c ? (c.pics || []).find(x => x.img && rel >= x.at && rel < x.at + x.dur) : null;
+  const key = pic ? `${c.id}|${pic.id}` : '';
+  if (key === picKey) return;
+  picKey = key;
+  if (!pic) { el.hidden = true; return; }
+  el.src = pic.img; el.hidden = false;
+  el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+  positionPic();
+}
+function positionPic() {
+  const el = $('#pic');
+  if (!$('#stage').classList.contains('vert')) { el.style.top = '40%'; return; }
+  const share = Number(settings.faceShare) || 0.35;
+  el.style.top = `${(share + (1 - share) * 0.27) * 100}%`; // upper gameplay area, clear of the subtitles
+}
+
+// ---------- streamer layout: facecam on top, gameplay below ----------
+bind('layoutOn', 'layoutOn'); bind('faceShare', 'faceShare', 1); bind('vertPreview', 'vertPreview');
+$('#layoutOn').addEventListener('change', () => { if (!settings.layoutOn) state.editBoxes = false; renderAll(); });
+['faceShare', 'vertPreview'].forEach(id => $('#' + id).addEventListener('change', () => { applyVert(); positionPic(); }));
+const layoutSrc = () => state.sources.find(s => s.id === state.layoutSrcId) || state.sources.find(s => state.clips.some(c => c.sourceId === s.id)) || state.sources[0];
+const DEFAULT_LAYOUT = () => ({ face: { x: 0.02, y: 0.02, w: 0.26, h: 0.3 }, game: { x: 0, y: 0, w: 1, h: 1 } });
+
+function renderLayoutPanel() {
+  $('#layoutPanel').hidden = !state.clips.length;
+  $('#layoutOn').checked = settings.layoutOn;
+  $('#layoutOnLabel').textContent = settings.layoutOn ? 'On' : 'Off';
+  $('#layoutOffNote').hidden = settings.layoutOn;
+  $('#layoutBody').hidden = !settings.layoutOn;
+  const src = layoutSrc();
+  $('#layoutSrc').innerHTML = state.sources.map(s => `<option value="${esc(s.id)}"${s === src ? ' selected' : ''}>${esc(s.id)} · ${esc(s.title.slice(0, 40))}</option>`).join('');
+  $('#editBoxes').textContent = state.editBoxes ? 'Done adjusting' : 'Adjust boxes';
+  $('#findFace').disabled = !src || src.status !== 'ready' || state.layoutBusy;
+  $('#findFace').textContent = state.layoutBusy ? 'Looking…' : 'Find facecam with AI';
+  $('#layoutStatus').textContent = !src ? '' : src.layout?.face ? `${src.id}: facecam set${src.layout.auto ? ' by AI' : ''}` : `${src.id}: no facecam yet`;
+}
+$('#layoutSrc').addEventListener('change', e => { state.layoutSrcId = e.target.value; renderLayoutPanel(); placeBoxes(); });
+
+$('#findFace').onclick = async () => {
+  const src = layoutSrc(); if (!src) return;
+  const first = state.clips.find(c => c.sourceId === src.id);
+  const t = first ? first.start : Math.min(60, (src.duration || 60) / 3);
+  state.layoutBusy = true; renderLayoutPanel();
+  try {
+    const d = await api('/api/layout', { source: srcBody(src), start: t, end: t + 12, model: settings.model || undefined });
+    if (d.found) { src.layout = { face: d.face, game: d.game, auto: true }; toast(`Facecam found${d.demo ? ' (demo position)' : ''}. Check it with Adjust boxes or the vertical preview.`); }
+    else { src.layout = { ...DEFAULT_LAYOUT() }; state.editBoxes = true; toast('No separate facecam found. Drag the blue box over the streamer\'s face.', { ms: 7000 }); }
+  } catch (e) { toast(e.message, { err: true }); }
+  state.layoutBusy = false;
+  renderAll();
+};
+$('#editBoxes').onclick = () => {
+  const src = layoutSrc(); if (!src) return;
+  src.layout = src.layout || DEFAULT_LAYOUT();
+  state.editBoxes = !state.editBoxes;
+  if (state.editBoxes && state.cur?.src !== src) { // show a frame from this source to line the boxes up on
+    const first = state.clips.find(c => c.sourceId === src.id);
+    playRange(src, first ? first.start : 0, null, null).then(() => setTimeout(pauseAll, 900));
+  }
+  renderAll();
+  if (state.editBoxes) $('#stage').scrollIntoView({ block: 'center', behavior: 'smooth' });
+};
+
+// where the video picture sits inside the stage (YouTube fills it; a file is letterboxed)
+function frameRect(src) {
+  const st = $('#stage'), W = st.clientWidth, H = st.clientHeight;
+  if (!src || src.kind === 'youtube' || !vid.videoWidth) return { left: 0, top: 0, width: W, height: H };
+  const k = Math.min(W / vid.videoWidth, H / vid.videoHeight), w = vid.videoWidth * k, h = vid.videoHeight * k;
+  return { left: (W - w) / 2, top: (H - h) / 2, width: w, height: h };
+}
+function placeBoxes() {
+  const show = settings.layoutOn && state.editBoxes;
+  const bx = $('#boxes'); bx.hidden = !show;
+  if (!show) return;
+  const src = layoutSrc(); src.layout = src.layout || DEFAULT_LAYOUT();
+  const r = frameRect(src);
+  Object.assign(bx.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+  for (const k of ['face', 'game']) {
+    const b = src.layout[k], el = bx.querySelector(`.bx.${k}`);
+    Object.assign(el.style, { left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%` });
+  }
+}
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+$('#boxes').addEventListener('pointerdown', e => {
+  const el = e.target.closest('.bx'); if (!el) return;
+  e.preventDefault();
+  const src = layoutSrc(), k = el.dataset.k, b0 = { ...src.layout[k] }, rect = $('#boxes').getBoundingClientRect();
+  const resize = e.target.classList.contains('rz'), sx = e.clientX, sy = e.clientY;
+  el.setPointerCapture(e.pointerId);
+  const move = ev => {
+    const dx = (ev.clientX - sx) / rect.width, dy = (ev.clientY - sy) / rect.height, b = { ...b0 };
+    if (resize) { b.w = clamp(b0.w + dx, 0.05, 1 - b0.x); b.h = clamp(b0.h + dy, 0.05, 1 - b0.y); }
+    else { b.x = clamp(b0.x + dx, 0, 1 - b0.w); b.y = clamp(b0.y + dy, 0, 1 - b0.h); }
+    src.layout[k] = b; src.layout.auto = false; placeBoxes();
+  };
+  const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); renderLayoutPanel(); };
+  el.addEventListener('pointermove', move); el.addEventListener('pointerup', up);
+});
+
+// the live 9:16 preview: gameplay crop at the bottom (the real player), facecam crop on top
+let ytm = null, ytmReady = false, ytmVid = '', faceLoop = 0;
+function vertOn() {
+  const src = state.cur?.src;
+  return !!(settings.layoutOn && settings.vertPreview && !state.editBoxes && src?.layout?.face);
+}
+// size and place a 16:9 (or the file's own shape) frame so that `box` covers a region, like render.py's crop
+function cover(el, box, rw, rh, aspect) {
+  const fw = Math.max(rw / box.w, (rh * aspect) / box.h), fh = fw / aspect;
+  Object.assign(el.style, { width: `${fw}px`, height: `${fh}px`, left: `${rw / 2 - (box.x + box.w / 2) * fw}px`, top: `${rh / 2 - (box.y + box.h / 2) * fh}px` });
+}
+function applyVert() {
+  const st = $('#stage'), gw = $('#gameWin'), fw = $('#faceWin'), on = vertOn();
+  st.classList.toggle('vert', on);
+  fw.hidden = !on;
+  const main = state.cur?.src?.kind === 'file' ? vid : $('#yt');
+  if (!on) {
+    gw.removeAttribute('style');
+    [$('#yt'), vid].forEach(el => el && el.removeAttribute('style'));
+    cancelAnimationFrame(faceLoop); faceLoop = 0;
+    try { ytm?.pauseVideo(); } catch {}
+    positionPic(); placeBoxes();
+    return;
+  }
+  const src = state.cur.src, W = st.clientWidth, H = st.clientHeight, share = Number(settings.faceShare) || 0.35;
+  const top = Math.round(H * share);
+  Object.assign(fw.style, { top: '0px', height: `${top}px` });
+  Object.assign(gw.style, { top: `${top}px`, height: `${H - top}px` });
+  const aspect = src.kind === 'file' && vid.videoWidth ? vid.videoWidth / vid.videoHeight : 16 / 9;
+  [$('#yt'), vid].forEach(el => el && el !== main && el.removeAttribute('style'));
+  cover(main, src.layout.game || { x: 0, y: 0, w: 1, h: 1 }, W, H - top, aspect);
+  if (src.kind === 'youtube') {
+    $('#faceCanvas').hidden = true;
+    cancelAnimationFrame(faceLoop); faceLoop = 0;
+    if (!ytm && window.YT?.Player) {
+      ytm = new YT.Player('ytm', { playerVars: { controls: 0, mute: 1, playsinline: 1, rel: 0, disablekb: 1, modestbranding: 1 }, events: { onReady: () => { ytmReady = true; ytm.mute(); } } });
+    }
+    const mf = document.getElementById('ytm');
+    if (mf) cover(mf, src.layout.face, W, top, 16 / 9);
+  } else {
+    const cv = $('#faceCanvas'); cv.hidden = false;
+    const mf = document.getElementById('ytm'); if (mf) mf.style.width = '0px';
+    try { ytm?.pauseVideo(); } catch {}
+    cv.width = Math.round(W * devicePixelRatio); cv.height = Math.round(top * devicePixelRatio);
+    const draw = () => {
+      const b = state.cur?.src?.layout?.face;
+      if (b && vid.videoWidth) {
+        const sw = b.w * vid.videoWidth, sh = b.h * vid.videoHeight, k = Math.max(cv.width / sw, cv.height / sh);
+        const cw = cv.width / k, ch = cv.height / k;
+        cv.getContext('2d').drawImage(vid, b.x * vid.videoWidth + (sw - cw) / 2, b.y * vid.videoHeight + (sh - ch) / 2, cw, ch, 0, 0, cv.width, cv.height);
+      }
+      faceLoop = requestAnimationFrame(draw);
+    };
+    cancelAnimationFrame(faceLoop); faceLoop = requestAnimationFrame(draw);
+  }
+  positionPic();
+}
+function syncMirror(p) {
+  if (!vertOn() || !p || p.src.kind !== 'youtube' || !ytmReady) return;
+  try {
+    if (ytmVid !== p.src.videoId) { ytm.loadVideoById({ videoId: p.src.videoId, startSeconds: p.t }); ytm.mute(); ytmVid = p.src.videoId; return; }
+    if (Math.abs(ytm.getCurrentTime() - p.t) > 0.4) ytm.seekTo(p.t, true);
+    const playing = yt.getPlayerState() === YT.PlayerState.PLAYING, ms = ytm.getPlayerState();
+    if (playing && ms !== YT.PlayerState.PLAYING) ytm.playVideo();
+    if (!playing && ms === YT.PlayerState.PLAYING) ytm.pauseVideo();
+  } catch {}
+}
+new ResizeObserver(() => { applyVert(); placeBoxes(); }).observe($('#stage'));
+vid.addEventListener('loadedmetadata', () => { applyVert(); placeBoxes(); });
+
 // ---------- export ----------
 function exportData() {
   const on = state.clips.filter(c => c.on);
   return {
     app: 'CompilationGPT', version: 1, created: new Date().toISOString(), prompt: state.lastPrompt,
     render: {
-      aspect: settings.aspect, fit: settings.fit, separate: settings.separate, titles: settings.burnTitles,
+      aspect: settings.layoutOn ? '9:16' : settings.aspect, fit: settings.fit, separate: settings.separate, titles: settings.burnTitles,
       subtitles: { enabled: !!settings.subsOn && on.some(c => c.captions?.length), style: settings.subStyle, position: settings.subPos, size: settings.subSize },
+      layout: { enabled: !!settings.layoutOn, faceShare: Number(settings.faceShare) || 0.35 },
     },
-    sources: state.sources.filter(s => on.some(c => c.sourceId === s.id)).map(s => ({ id: s.id, kind: s.kind, title: s.title, url: s.url || null, fileName: s.fileName || null, duration: s.duration ? Math.round(s.duration) : null })),
-    clips: on.map((c, i) => ({ n: i + 1, sourceId: c.sourceId, start: c.start, end: c.end, title: c.title, reason: c.reason, category: c.category, score: c.score, captions: c.captions || [] })),
+    sources: state.sources.filter(s => on.some(c => c.sourceId === s.id)).map(s => ({ id: s.id, kind: s.kind, title: s.title, url: s.url || null, fileName: s.fileName || null, duration: s.duration ? Math.round(s.duration) : null, layout: s.layout?.face ? { face: s.layout.face, game: s.layout.game || { x: 0, y: 0, w: 1, h: 1 } } : null })),
+    clips: on.map((c, i) => ({ n: i + 1, sourceId: c.sourceId, start: c.start, end: c.end, title: c.title, reason: c.reason, category: c.category, score: c.score, captions: c.captions || [], pics: settings.picsOn ? (c.pics || []).filter(p => p.img).map(p => ({ at: p.at, dur: p.dur, idea: p.idea, data: p.img })) : [] })),
   };
 }
 function chapters() {
@@ -685,6 +1090,8 @@ function renderExport() {
   const total = on.reduce((a, c) => a + (c.end - c.start), 0);
   $('#runtime').textContent = on.length ? `${on.length} clip${on.length > 1 ? 's' : ''} · ${fmt(total, true)} total` : '';
   if (!on.length) return;
+  $('#aspect').disabled = !!settings.layoutOn;
+  if (settings.layoutOn) $('#aspect').value = '9:16'; else $('#aspect').value = settings.aspect;
   const yts = [...new Set(on.map(c => c.sourceId))].map(srcOf).filter(s => s && s.kind === 'youtube');
   const maps = yts.map(s => ` --map ${s.id}="path/to/${s.id}.mp4"`).join('');
   $('#cmd').textContent = `python3 render.py clips.json${maps}`;
@@ -716,11 +1123,13 @@ function updateButtons() {
   $('#undo').hidden = !state.prev;
   const go = $('#go');
   go.disabled = state.busy;
-  go.textContent = state.busy ? 'Finding moments…' : state.clips.length ? 'Find moments again' : 'Find moments';
+  const cd = settings.mode === 'condense';
+  go.textContent = state.busy ? (cd ? 'Condensing…' : 'Finding moments…') : cd ? 'Condense video' : state.clips.length ? 'Find moments again' : 'Find moments';
 }
-function renderAll() { renderSources(); renderClips(); renderTimelines(); renderSubsPanel(); renderExport(); updateNow(); updateButtons(); }
+function renderAll() { renderSources(); renderClips(); renderTimelines(); renderSubsPanel(); renderPicsPanel(); renderLayoutPanel(); renderExport(); updateNow(); updateButtons(); applyVert(); placeBoxes(); }
 
 loadConfig();
+renderMode();
 renderAll();
 refreshSub();
 }

@@ -18,6 +18,11 @@ node server.js              # open http://localhost:3000
 
 With no key, the app runs in **demo mode**: everything works, but the moments are sample timestamps, clearly labelled. Use it to show the flow; use a real key to show the magic.
 
+## Two modes
+
+- **Find moments:** pull the best clips that match a request ("funniest moments", "every play by #12").
+- **Condense a long video:** cut a speech, interview or story down to a target length (say 3:00). It keeps the most essential lines in their original order and cuts at sentence boundaries, so it plays as one continuous video. Title cards switch off automatically.
+
 ## Using it
 
 1. **Footage:** paste YouTube links (public videos, streams, VODs) or drop video files (Twitch VOD downloads, game film, your own recordings). Add several sources to build one compilation from many videos.
@@ -35,14 +40,16 @@ With no key, the app runs in **demo mode**: everything works, but the moments ar
    | IRL & vlogs | Archivo Black | heavy TikTok-style, green highlight |
 
    Choose a position (lower third, center, bottom) and a size, then **Generate subtitles**: AI transcribes each clip into short 1–5 word lines and highlights the key word. Edit any line under its clip (wrap a word in `*asterisks*` to highlight it), or redo one clip. Your style choice is remembered. Subtitles show live in the preview and get burned into the render. Moving a clip's start time keeps its subtitles lined up with the words.
-6. **Play compilation:** previews the whole reel back to back with title cards (and subtitles, if on).
-7. **Export:** download `clips.json`, copy YouTube chapters, then render:
+6. **Pictures (optional, off by default):** flip the switch in the Pictures panel, pick a style (cartoon, meme sticker, comic, realistic photo, vintage for history, 3D emoji) and hit **Suggest pictures**. AI finds the punchlines and key points that deserve a pop-up picture. For each one, **Make with AI** (Gemini's Nano Banana image models) or **Upload** your own. Pictures pop in with a white border, sit clear of the subtitles, and are saved inside `clips.json`, so the renderer needs nothing else. AI pictures never copy a real person's face. AI images may need billing turned on for your Gemini key; uploads always work.
+7. **Streamer layout (optional, off by default):** flip the switch in the Streamer layout panel and hit **Find facecam with AI**. The facecam goes on top and the gameplay underneath, in 9:16. **Adjust boxes** lets you drag and resize both crops on the player, and the vertical preview shows the stacked result live. Each source keeps its own boxes, and the render is 9:16 while this is on.
+8. **Play compilation:** previews the whole reel back to back with title cards (and subtitles, if on).
+9. **Export:** download `clips.json`, copy YouTube chapters, then render:
 
 ```bash
 python3 render.py clips.json --map S1="~/Videos/stream.mp4"
 ```
 
-Output in `./out/`: `compilation.mp4` plus `shorts/01_title.mp4 …`, in 9:16 vertical with a blurred background (or crop-to-fill), titles on screen and short fades. Flags: `--aspect 16:9|9:16|1:1`, `--fit blur|crop`, `--no-separate`, `--no-titles`, `--quality best`, `--out folder`. Subtitles follow what you set in the app; override with `--subs` / `--no-subs`, `--sub-style gaming|sports|doc|horror|irl`, `--sub-position lower|center|bottom`, `--sub-size s|m|l`. Subtitles need an ffmpeg built with libass (the brew, winget and ffmpeg.org builds all have it). When subtitles are on, clip titles move to the top so they don't overlap.
+Output in `./out/`: `compilation.mp4` plus `shorts/01_title.mp4 …`, in 9:16 vertical with a blurred background (or crop-to-fill), titles on screen and short fades. Flags: `--aspect 16:9|9:16|1:1`, `--fit blur|crop`, `--no-separate`, `--no-titles`, `--quality best`, `--out folder`. The streamer layout and pictures also follow the app; skip them with `--no-layout` or `--no-pics`. Subtitles follow what you set in the app; override with `--subs` / `--no-subs`, `--sub-style gaming|sports|doc|horror|irl`, `--sub-position lower|center|bottom`, `--sub-size s|m|l`. Subtitles need an ffmpeg built with libass (the brew, winget and ffmpeg.org builds all have it). When subtitles are on, clip titles move to the top so they don't overlap.
 
 Uploaded files are found automatically if they sit next to `clips.json`. YouTube sources need `--map` to your local copy: your own uploads (download from YouTube Studio) or files the creator sent you. The renderer never downloads anything.
 
@@ -55,7 +62,10 @@ Push the folder to GitHub, import it in Vercel, and set `GEMINI_API_KEY` in Proj
 ```
 public/        the editor (plain HTML/CSS/JS, YouTube IFrame player for previews)
 api/analyze    sends one section of video + your request to Gemini, gets back JSON clips
-api/captions   transcribes one clip into short timed subtitle lines
+api/captions   transcribes one clip into short timed subtitle lines (in ~20 s windows)
+api/cues       finds where a pop-up picture would land a joke or a point
+api/image      generates a picture with Gemini's image models
+api/layout     finds the streamer's facecam box
 public/fonts   the five caption fonts (open licenses included), used by the preview and the renderer
 api/_gemini    prompt, response schema, timestamp clean-up, demo-mode generator
 server.js      local server: serves the app, runs /api, streams uploads to the Gemini Files API

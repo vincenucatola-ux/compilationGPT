@@ -3,7 +3,20 @@
   "buildCommand": "",
   "outputDirectory": "public",
   "functions": {
-    "api/analyze.js": { "maxDuration": 300 },
-    "api/captions.js": { "maxDuration": 120 }
+    "api/analyze.js": {
+      "maxDuration": 300
+    },
+    "api/captions.js": {
+      "maxDuration": 120
+    },
+    "api/cues.js": {
+      "maxDuration": 120
+    },
+    "api/image.js": {
+      "maxDuration": 120
+    },
+    "api/layout.js": {
+      "maxDuration": 120
+    }
   }
 }

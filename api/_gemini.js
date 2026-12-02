@@ -102,13 +102,27 @@ const schema = {
   required: ['clips'],
 };
 
-function buildPrompt({ prompt, start, end, maxClips, minLen, maxLen, hasWindow }) {
+function buildPrompt({ prompt, start, end, maxClips, minLen, maxLen, hasWindow, mode, budget }) {
+  const where = hasWindow
+    ? `You are looking at the part of the video from ${fmt(start)} to ${fmt(end)}. Timestamps you report must be ABSOLUTE positions in the full video (so they fall between ${fmt(start)} and ${fmt(end)}).`
+    : 'You are looking at the whole video.';
+  if (mode === 'condense') {
+    const b = Math.max(10, Math.round(budget || 60));
+    return [
+      'You are a professional editor cutting a long video (a speech, interview, lecture, sermon or story) down to a tight condensed version that keeps its message and its best lines.',
+      prompt ? `EDITOR NOTES: "${prompt}"` : '',
+      where,
+      `Choose the segments from this part that should stay. Together they should run about ${b} seconds (between ${Math.round(b * 0.8)} and ${Math.round(b * 1.2)}).`,
+      'Rules: keep the original order. Each segment is a complete thought: start at the beginning of a sentence and end right after a sentence finishes, never mid-word. Cut filler, repetition, long pauses, stumbles, crowd noise and tangents. Keep the most powerful, quotable and essential lines, and enough setup that the condensed version still makes sense.',
+      'Segments can be 4 to 60 seconds. Report timestamps in H:MM:SS format.',
+      'title: a 3 to 8 word summary of what is said. reason: why it must stay. category: story. score 1-10: how essential it is.',
+      'Only report what is actually said in the video.',
+    ].filter(Boolean).join('\n');
+  }
   return [
     'You are a professional video editor building a compilation for a client.',
     `CLIENT REQUEST: "${prompt}"`,
-    hasWindow
-      ? `You are looking at the part of the video from ${fmt(start)} to ${fmt(end)}. Timestamps you report must be ABSOLUTE positions in the full video (so they fall between ${fmt(start)} and ${fmt(end)}).`
-      : 'You are looking at the whole video.',
+    where,
     `Find up to ${maxClips} moments that best match the request.`,
     `Each clip should run ${minLen}-${maxLen} seconds: start a beat before the action (so the viewer has context) and end after the payoff or reaction. Do not cut someone off mid-sentence.`,
     'Report timestamps in H:MM:SS format.',
@@ -118,7 +132,8 @@ function buildPrompt({ prompt, start, end, maxClips, minLen, maxLen, hasWindow }
   ].join('\n');
 }
 
-export async function analyzeWindow({ key, model, source, prompt, start, end, maxClips = 6, minLen = 8, maxLen = 45, detail = 'standard' }) {
+export async function analyzeWindow({ key, model, source, prompt, start, end, maxClips = 6, minLen = 8, maxLen = 45, detail = 'standard', mode = 'moments', budget }) {
+  if (mode === 'condense') { minLen = 3; maxLen = 60; }
   const hasWindow = isFinite(start) && isFinite(end) && end > start;
   const part = source.kind === 'youtube'
     ? { fileData: { fileUri: source.url } }
@@ -128,9 +143,9 @@ export async function analyzeWindow({ key, model, source, prompt, start, end, ma
   }
 
   const body = {
-    contents: [{ role: 'user', parts: [part, { text: buildPrompt({ prompt, start, end, maxClips, minLen, maxLen, hasWindow }) }] }],
+    contents: [{ role: 'user', parts: [part, { text: buildPrompt({ prompt, start, end, maxClips, minLen, maxLen, hasWindow, mode, budget }) }] }],
     generationConfig: {
-      temperature: 0.4,
+      temperature: mode === 'condense' ? 0.2 : 0.4,
       responseMimeType: 'application/json',
       responseSchema: schema,
       mediaResolution: detail === 'high' ? 'MEDIA_RESOLUTION_MEDIUM' : 'MEDIA_RESOLUTION_LOW',
@@ -337,4 +352,169 @@ export function demoWindow({ prompt, start = 0, end = 600, maxClips = 6, minLen 
     });
   }
   return out;
+}
+
+// ================= pictures: where a pop-up image would land a joke or a point =================
+const videoPart = (source, start, end, fps) => {
+  const part = source.kind === 'youtube'
+    ? { fileData: { fileUri: source.url } }
+    : { fileData: { fileUri: source.fileUri, mimeType: source.mimeType || 'video/mp4' } };
+  if (isFinite(start) && isFinite(end) && end > start) {
+    part.videoMetadata = { startOffset: `${Math.max(0, Math.floor(start))}s`, endOffset: `${Math.ceil(end)}s` };
+    if (fps) part.videoMetadata.fps = fps;
+  }
+  return part;
+};
+const answerText = data => (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+
+const cueSchema = {
+  type: 'OBJECT',
+  properties: {
+    cues: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          at: { type: 'NUMBER', description: 'seconds from the start of the clip' },
+          dur: { type: 'NUMBER' },
+          idea: { type: 'STRING' },
+          prompt: { type: 'STRING' },
+        },
+        required: ['at', 'dur', 'idea', 'prompt'],
+      },
+    },
+  },
+  required: ['cues'],
+};
+
+export async function cueClip({ key, model, source, start, end, max = 3, style = '' }) {
+  const dur = end - start;
+  const lead = start - Math.max(0, Math.floor(start));
+  const text = [
+    `This clip runs ${dur.toFixed(1)} seconds. Like a meme editor or video essayist, find up to ${max} moments where a picture popping up on screen would make a joke land harder or a point clearer.`,
+    'Pick only moments that truly benefit (a punchline, a comparison, a named thing, an exaggeration). Fewer is better than weak picks.',
+    `For each: at = seconds from the start of the clip (0 to ${dur.toFixed(1)}) when the picture should appear, right on the punchline or key word; dur = 1.5 to 3 seconds; idea = what the picture shows, in at most 12 words; prompt = a detailed prompt to generate that picture.`,
+    'Image prompt rules: one clear subject, bold and readable on a phone, simple background, no words or letters in the image, no logos. Never ask for a real person\'s likeness: if a person is needed, describe a generic cartoon character instead.',
+    style ? `Visual style for every prompt: ${style}.` : '',
+  ].filter(Boolean).join('\n');
+  const { data } = await gemini(model, {
+    contents: [{ role: 'user', parts: [videoPart(source, start, end), { text }] }],
+    generationConfig: { temperature: 0.5, responseMimeType: 'application/json', responseSchema: cueSchema, mediaResolution: 'MEDIA_RESOLUTION_LOW' },
+  }, key);
+  let cues;
+  try { cues = JSON.parse(answerText(data)).cues || []; } catch { throw new Error('Could not read Gemini\'s picture ideas'); }
+  return cues
+    .map(c => ({ at: Number(c.at) - lead, dur: Number(c.dur), idea: String(c.idea || '').slice(0, 120), prompt: String(c.prompt || c.idea || '').slice(0, 1200) }))
+    .filter(c => isFinite(c.at) && c.idea)
+    .map(c => {
+      const at = Math.max(0, Math.min(dur - 1, c.at > dur && c.at >= start ? c.at - start : c.at));
+      const d = Math.min(Math.max(1.2, Math.min(4, isFinite(c.dur) ? c.dur : 2)), Math.max(0.8, dur - at));
+      return { ...c, at: Math.round(at * 10) / 10, dur: Math.round(d * 10) / 10 };
+    })
+    .sort((a, b) => a.at - b.at)
+    .slice(0, max);
+}
+
+// ================= image generation (Nano Banana family) =================
+const IMAGE_MODELS = (env('GEMINI_IMAGE_MODEL') ? [env('GEMINI_IMAGE_MODEL')] : [])
+  .concat(['gemini-3.1-flash-lite-image', 'gemini-3.1-flash-image', 'gemini-2.5-flash-image']);
+
+export async function generateImage({ key, prompt, aspect = '1:1' }) {
+  const full = `${prompt}\n\nMake it a bold, clean picture that reads instantly on a phone screen: one centered subject, simple background, strong contrast. No text, letters, captions or logos anywhere in the image.`;
+  const configs = [
+    { responseModalities: ['IMAGE'], responseFormat: { image: { aspectRatio: aspect, imageSize: '1K' } } },
+    { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: aspect } },
+    { responseModalities: ['TEXT', 'IMAGE'] },
+  ];
+  let last;
+  for (const m of [...new Set(IMAGE_MODELS)]) {
+    for (const generationConfig of configs) {
+      const r = await fetch(`${API}/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: full }] }], generationConfig }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok) {
+        const img = (data.candidates?.[0]?.content?.parts || []).map(p => p.inlineData || p.inline_data).find(Boolean);
+        if (img?.data) return { mime: img.mimeType || img.mime_type || 'image/png', data: img.data, model: m };
+        last = new Error(data.promptFeedback?.blockReason ? `Image blocked by Gemini (${data.promptFeedback.blockReason}). Try a different idea.` : 'Gemini returned no image for that idea. Try rewording it.');
+        break; // the model answered without an image: try the next model
+      }
+      const msg = data?.error?.message || `HTTP ${r.status}`;
+      last = Object.assign(new Error(msg), { status: r.status });
+      if (r.status === 404) break;                                   // model not offered: next model
+      if (r.status === 400 && /field|unknown|invalid|not supported|modalit/i.test(msg)) continue; // try the next config shape
+      if (transient(r.status, msg)) break;                            // busy: next model
+      if (r.status === 403 || /billing|quota|permission|free tier/i.test(msg)) {
+        throw Object.assign(new Error('Image generation isn\'t available on this Gemini key (it may need billing turned on). You can still upload your own pictures.'), { status: 403 });
+      }
+      throw last;
+    }
+  }
+  throw last || new Error('Image generation failed');
+}
+
+// ================= streamer layout: find the facecam =================
+const layoutSchema = {
+  type: 'OBJECT',
+  properties: {
+    found: { type: 'BOOLEAN' },
+    face: { type: 'ARRAY', items: { type: 'NUMBER' }, description: '[ymin, xmin, ymax, xmax], 0-1000' },
+    game: { type: 'ARRAY', items: { type: 'NUMBER' }, description: '[ymin, xmin, ymax, xmax], 0-1000' },
+  },
+  required: ['found'],
+};
+
+const toBox = a => {
+  if (!Array.isArray(a) || a.length !== 4 || a.some(v => !isFinite(Number(v)))) return null;
+  let [y0, x0, y1, x1] = a.map(Number);
+  const k = Math.max(y0, x0, y1, x1) <= 1.001 ? 1 : 1000;
+  [y0, x0, y1, x1] = [y0 / k, x0 / k, y1 / k, x1 / k].map(v => Math.max(0, Math.min(1, v)));
+  if (y1 - y0 < 0.04 || x1 - x0 < 0.04) return null;
+  return { x: +x0.toFixed(4), y: +y0.toFixed(4), w: +(x1 - x0).toFixed(4), h: +(y1 - y0).toFixed(4) };
+};
+
+export async function detectLayout({ key, model, source, start = 0, end = 12 }) {
+  const text = [
+    'This is a gaming or streaming video. Find the streamer\'s webcam (facecam): the rectangle showing a real person\'s face or upper body, usually laid over a corner of the game.',
+    'Return face as its bounding box [ymin, xmin, ymax, xmax] in 0-1000 coordinates of the full video frame. Cover the whole webcam rectangle including any frame or border around it.',
+    'Also return game: the box of the main gameplay area, usually the whole frame [0, 0, 1000, 1000].',
+    'If there is no separate webcam overlay (for example the whole video is the camera, or there is no person), set found to false.',
+  ].join('\n');
+  const { data } = await gemini(model, {
+    contents: [{ role: 'user', parts: [videoPart(source, start, end, 0.5), { text }] }],
+    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: layoutSchema, mediaResolution: 'MEDIA_RESOLUTION_MEDIUM' },
+  }, key);
+  let r;
+  try { r = JSON.parse(answerText(data)); } catch { throw new Error('Could not read Gemini\'s layout answer'); }
+  const face = r.found ? toBox(r.face) : null;
+  return { found: !!face, face, game: toBox(r.game) || { x: 0, y: 0, w: 1, h: 1 } };
+}
+
+// ================= demo versions (no API key) =================
+export function demoCues({ start, end, max = 3 }) {
+  const dur = end - start, ideas = ['A cartoon jaw hitting the floor', 'A tiny violin playing sadly', 'A rocket blasting off into space'];
+  return Array.from({ length: Math.min(max, Math.max(1, Math.floor(dur / 8))) }, (_, i) => ({
+    at: Math.round(((i + 0.6) * dur / (max + 0.4)) * 10) / 10, dur: 2, idea: `${ideas[i % 3]} (demo)`, prompt: ideas[i % 3],
+  }));
+}
+
+export function demoImage({ prompt }) {
+  const words = String(prompt).replace(/[<>&"']/g, '').split(/\s+/).slice(0, 9);
+  const lines = [words.slice(0, 3), words.slice(3, 6), words.slice(6, 9)].filter(l => l.length).map(l => l.join(' '));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800"><rect width="800" height="800" rx="48" fill="#ffe14d"/><circle cx="400" cy="300" r="150" fill="#ff5a4e"/><text x="400" y="330" font-family="Arial Black,Arial" font-size="110" text-anchor="middle" fill="#fff">!</text>${lines.map((l, i) => `<text x="400" y="${560 + i * 64}" font-family="Arial" font-weight="700" font-size="52" text-anchor="middle" fill="#1a1a1a">${l}</text>`).join('')}<text x="400" y="760" font-family="Arial" font-size="30" text-anchor="middle" fill="#6a5a00">demo picture</text></svg>`;
+  return { mime: 'image/svg+xml', data: Buffer.from(svg).toString('base64'), demo: true };
+}
+
+export function demoLayout() {
+  return { found: true, face: { x: 0.02, y: 0.62, w: 0.26, h: 0.34 }, game: { x: 0, y: 0, w: 1, h: 1 }, demo: true };
+}
+
+export function demoCondense({ start = 0, end = 600, budget = 60 }) {
+  const span = Math.max(30, end - start), n = Math.max(2, Math.min(12, Math.round(budget / 15))), len = budget / n;
+  return Array.from({ length: n }, (_, i) => {
+    const s = start + (i + 0.15) * (span / n);
+    return { start: Math.round(s), end: Math.round(s + len), title: `Key point ${i + 1} (demo)`, reason: 'Demo mode sample. Add a Gemini API key for the real condensed cut.', category: 'story', score: 6 + (i % 4), demo: true };
+  });
 }

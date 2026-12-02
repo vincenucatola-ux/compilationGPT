@@ -11,7 +11,7 @@ Outputs (in ./out by default):
 Needs ffmpeg + ffprobe on your PATH. Python 3.8+, no packages.
 It only cuts files you already have on disk; it never downloads anything.
 """
-import argparse, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, base64, json, os, re, shutil, subprocess, sys, tempfile
 
 SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080)}
 FONT_CANDIDATES = [
@@ -123,26 +123,82 @@ def slug(s, n=40):
     return re.sub(r"[\s_-]+", "_", s)[:n] or "clip"
 
 
-def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None):
+def even(v):
+    return max(2, int(round(v / 2.0)) * 2)
+
+
+def probe_size(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                          "-of", "csv=p=0:s=x", path], capture_output=True, text=True).stdout.strip().splitlines()
+    try:
+        w, h = out[0].split("x")[:2]
+        return int(w), int(h)
+    except Exception:
+        return None
+
+
+def px_box(box, iw, ih):
+    """A 0-1 box from the app -> an even-sized pixel crop that stays inside the frame."""
+    x = max(0.0, min(0.98, float(box.get("x", 0)))); y = max(0.0, min(0.98, float(box.get("y", 0))))
+    w = max(0.02, min(1 - x, float(box.get("w", 1)))); h = max(0.02, min(1 - y, float(box.get("h", 1))))
+    cw, ch = min(even(w * iw), iw - iw % 2), min(even(h * ih), ih - ih % 2)
+    cx, cy = min(int(x * iw), iw - cw), min(int(y * ih), ih - ch)
+    return cw, ch, max(0, cx), max(0, cy)
+
+
+def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=None, pics=(), audio_in="[1:a]", pic_in=2):
     fade = min(0.25, dur / 6)
-    if fit == "crop":
+    if stack:  # facecam crop on top, gameplay crop below, a thin dark seam between them
+        FH, GH = stack["fh"], H - stack["fh"]
+        (fw, fh, fx, fy), (gw, gh, gx, gy) = stack["face"], stack["game"]
+        v = (f"[0:v]split=2[fa][ga];"
+             f"[fa]crop={fw}:{fh}:{fx}:{fy},scale={W}:{FH}:force_original_aspect_ratio=increase,crop={W}:{FH},setsar=1[fc];"
+             f"[ga]crop={gw}:{gh}:{gx}:{gy},scale={W}:{GH}:force_original_aspect_ratio=increase,crop={W}:{GH},setsar=1[gc];"
+             f"[fc][gc]vstack=inputs=2,drawbox=x=0:y={FH - 3}:w=iw:h=6:color=black@0.7:t=fill")
+    elif fit == "crop":
         v = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
     else:  # blurred copy of the clip behind the full frame
         v = (f"[0:v]split=2[a][b];"
              f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=20:2,eq=brightness=-0.08[bg];"
              f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
              f"[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1")
-    v += f",fps=30,format=yuv420p"
+    v += ",fps=30,format=yuv420p[base]"
+    cur = "[base]"
+
+    # picture pop-ups: white border, quick fade in and out, centred over the action
+    if pics:
+        portrait = H > W
+        if stack:
+            # upper part of the gameplay area, clear of lower-third subtitles
+            pw, ph, yc = int(W * 0.58), int((H - stack["fh"]) * 0.33), int(stack["fh"] + (H - stack["fh"]) * 0.27)
+        elif portrait:
+            pw, ph, yc = int(W * 0.62), int(H * 0.30), int(H * 0.40)
+        else:
+            pw, ph, yc = int(W * 0.36), int(H * 0.46), int(H * 0.42)
+        for j, pic in enumerate(pics):
+            at = max(0.0, float(pic["at"])); d = max(0.5, min(float(pic["dur"]), dur - at))
+            if at >= dur - 0.2:
+                continue
+            f = min(0.15, d / 4)
+            v += (f";[{pic_in + j}:v]scale={pw}:{ph}:force_original_aspect_ratio=decrease,pad=iw+20:ih+20:10:10:color=white,format=rgba,"
+                  f"fade=t=in:st={at:.2f}:d={f:.2f}:alpha=1,fade=t=out:st={at + d - f:.2f}:d={f:.2f}:alpha=1[p{j}];"
+                  f"{cur}[p{j}]overlay=x=(W-w)/2:y={yc}-h/2:enable='between(t,{at:.2f},{at + d:.2f})'[o{j}]")
+            cur = f"[o{j}]"
+
+    chain = []
     if ass_file:
-        v += f",subtitles=filename='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS_DIR)}'"
+        chain.append(f"subtitles=filename='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS_DIR)}'")
     if title_file and font:
         size = int(W * (0.055 if aspect == "9:16" else 0.04))
-        # with subtitles on, titles move to the top so the two never overlap
-        y = "h*0.12" if aspect == "9:16" else ("h*0.06" if ass_file else "h*0.80")
-        v += (f",drawtext=fontfile='{ff_path(font)}':textfile='{ff_path(title_file)}':expansion=none:fontcolor=white:fontsize={size}"
-              f":box=1:boxcolor=black@0.6:boxborderw={size // 3}:x=(w-text_w)/2:y={y}:enable='lt(t,2.8)'")
-    v += f",fade=t=in:st=0:d={fade:.2f},fade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}[v]"
-    a = f"[1:a]aresample=48000,afade=t=in:st=0:d={fade:.2f},afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}[a]"
+        if stack:   # just under the seam, so it never covers the streamer's face
+            y = str(stack["fh"] + 36)
+        else:       # with subtitles on, titles move to the top so the two never overlap
+            y = "h*0.12" if aspect == "9:16" else ("h*0.06" if ass_file else "h*0.80")
+        chain.append(f"drawtext=fontfile='{ff_path(font)}':textfile='{ff_path(title_file)}':expansion=none:fontcolor=white:fontsize={size}"
+                     f":box=1:boxcolor=black@0.6:boxborderw={size // 3}:x=(w-text_w)/2:y={y}:enable='lt(t,2.8)'")
+    chain.append(f"fade=t=in:st=0:d={fade:.2f},fade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f},format=yuv420p")
+    v += f";{cur}" + ",".join(chain) + "[v]"
+    a = f"{audio_in}aresample=48000,afade=t=in:st=0:d={fade:.2f},afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}[a]"
     return v + ";" + a
 
 
@@ -176,6 +232,8 @@ def main():
     ap.add_argument("--sub-style", choices=STYLES.keys(), help="override the subtitle style chosen in the app")
     ap.add_argument("--sub-position", choices=["lower", "center", "bottom"])
     ap.add_argument("--sub-size", choices=["s", "m", "l"])
+    ap.add_argument("--no-layout", action="store_true", help="ignore the streamer layout (facecam on top) set in the app")
+    ap.add_argument("--no-pics", action="store_true", help="leave out the picture pop-ups")
     args = ap.parse_args()
 
     need("ffmpeg"); need("ffprobe")
@@ -186,7 +244,14 @@ def main():
         die(f"Couldn't read {args.clips}: {e}")
 
     opts = data.get("render", {})
-    aspect = args.aspect or opts.get("aspect", "16:9")
+    lo = opts.get("layout") or {}
+    layout_on = bool(lo.get("enabled")) and not args.no_layout
+    if layout_on and args.aspect and args.aspect != "9:16":
+        print("  (--aspect overrides the streamer layout, which is 9:16 only; rendering without it)")
+        layout_on = False
+    face_share = max(0.2, min(0.5, float(lo.get("faceShare", 0.35) or 0.35)))
+    layouts = {s["id"]: s.get("layout") for s in data.get("sources", []) if s.get("layout")}
+    aspect = "9:16" if layout_on else (args.aspect or opts.get("aspect", "16:9"))
     fit = args.fit or opts.get("fit", "blur")
     separate = opts.get("separate", True) if args.separate is None else args.separate
     titles = opts.get("titles", True) and not args.no_titles
@@ -236,10 +301,11 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="cgpt_")
-    audio_cache = {}
+    audio_cache, size_cache = {}, {}
+    pics_total = 0
     preset, crf = ("veryfast", "21") if args.quality == "fast" else ("slow", "18")
     segs = []
-    print(f"\n  Rendering {len(clips)} clips at {W}x{H} ({aspect}, {fit})" + (f", subtitles: {sub_style}" if subs else "") + "\n")
+    print(f"\n  Rendering {len(clips)} clips at {W}x{H} ({aspect}, {'streamer layout' if layout_on else fit})" + (f", subtitles: {sub_style}" if subs else "") + "\n")
     try:
         for i, c in enumerate(clips, 1):
             src = paths[c["sourceId"]]
@@ -257,14 +323,38 @@ def main():
                 ass_file = os.path.join(tmp, f"s{i}.ass")
                 if not write_ass(ass_file, c["captions"], W, H, aspect, sub_style, sub_pos, sub_size):
                     ass_file = None
+            stack = None
+            lay = layouts.get(c["sourceId"]) if layout_on else None
+            if lay and lay.get("face"):
+                if src not in size_cache:
+                    size_cache[src] = probe_size(src)
+                if size_cache[src]:
+                    iw, ih = size_cache[src]
+                    stack = {"fh": even(H * face_share), "face": px_box(lay["face"], iw, ih),
+                             "game": px_box(lay.get("game") or {"x": 0, "y": 0, "w": 1, "h": 1}, iw, ih)}
+            pic_files = []
+            if not args.no_pics:
+                for j, pic in enumerate(c.get("pics") or []):
+                    m = re.match(r"data:image/[\w.+-]+;base64,(.+)$", str(pic.get("data", "")), re.S)
+                    if not m:
+                        continue
+                    pf = os.path.join(tmp, f"p{i}_{j}.png")
+                    with open(pf, "wb") as fh_:
+                        fh_.write(base64.b64decode(m.group(1)))
+                    pic_files.append((pf, pic))
+            pics_total += len(pic_files)
             out = os.path.join(tmp, f"seg_{i:03d}.mp4")
             cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                    "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", src]
             if audio_cache[src]:
-                fc = build_filter(W, H, fit, dur, title_file, font, aspect, ass_file).replace("[1:a]", "[0:a]")
+                audio_in, pic_in = "[0:a]", 1
             else:
                 cmd += ["-f", "lavfi", "-t", f"{dur:.2f}", "-i", "anullsrc=r=48000:cl=stereo"]
-                fc = build_filter(W, H, fit, dur, title_file, font, aspect, ass_file)
+                audio_in, pic_in = "[1:a]", 2
+            for pf, _ in pic_files:
+                cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", pf]
+            fc = build_filter(W, H, fit, dur, title_file, font, aspect, ass_file, stack=stack,
+                              pics=[p for _, p in pic_files], audio_in=audio_in, pic_in=pic_in)
             cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",
                     "-c:v", "libx264", "-preset", preset, "-crf", crf, "-c:a", "aac", "-b:a", "160k", "-ac", "2",
                     "-movflags", "+faststart", out]

@@ -21,6 +21,9 @@ process.env.LOCAL_SERVER = '1';
 const { default: analyze } = await import('./api/analyze.js');
 const { default: config } = await import('./api/config.js');
 const { default: captions } = await import('./api/captions.js');
+const { default: cues } = await import('./api/cues.js');
+const { default: image } = await import('./api/image.js');
+const { default: layout } = await import('./api/layout.js');
 const { resolveKey, checkAccess } = await import('./api/_gemini.js');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -101,6 +104,9 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/config') return config(req, res);
     if (url.pathname === '/api/analyze') { req.body = await readJson(req); return await analyze(req, res); }
     if (url.pathname === '/api/captions') { req.body = await readJson(req); return await captions(req, res); }
+    if (url.pathname === '/api/cues') { req.body = await readJson(req); return await cues(req, res); }
+    if (url.pathname === '/api/image') { req.body = await readJson(req); return await image(req, res); }
+    if (url.pathname === '/api/layout') { req.body = await readJson(req); return await layout(req, res); }
     if (url.pathname === '/api/upload' && req.method === 'POST') return await upload(req, res);
 
     let p = decodeURIComponent(url.pathname);

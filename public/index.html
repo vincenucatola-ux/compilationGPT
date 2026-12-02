@@ -37,9 +37,13 @@
 
     <div class="step">
       <h2><span class="n">2</span>What do you want?</h2>
+      <div class="modes" role="radiogroup" aria-label="What to make">
+        <button type="button" role="radio" data-mode="moments">Find moments</button>
+        <button type="button" role="radio" data-mode="condense">Condense a long video</button>
+      </div>
       <textarea id="prompt" rows="3" placeholder="e.g. Every catch and every drop by #12. Label which are highlights and which are lowlights."></textarea>
       <div id="presets" class="chips" aria-label="Prompt ideas"></div>
-      <div class="grid3">
+      <div class="grid3" id="momentOpts">
         <label>Clips<input id="maxClips" type="number" min="1" max="40" inputmode="numeric"></label>
         <label>Min sec<input id="minLen" type="number" min="2" max="120" inputmode="numeric"></label>
         <label>Max sec<input id="maxLen" type="number" min="4" max="300" inputmode="numeric"></label>
@@ -48,7 +52,10 @@
         <label>Detail
           <select id="detail"><option value="standard">Standard</option><option value="high">High (sports)</option></select>
         </label>
-        <label>Order
+        <label id="targetWrap" hidden>Target length
+          <input id="target" type="text" inputmode="numeric" placeholder="3:00">
+        </label>
+        <label id="orderWrap">Order
           <select id="order"><option value="chrono">As it happened</option><option value="best">Best first</option><option value="build">Build to the best</option></select>
         </label>
       </div>
@@ -64,8 +71,19 @@
   <section class="main">
     <div class="panel stagewrap">
       <div id="stage" class="stage">
-        <div id="yt"></div>
-        <video id="vid" playsinline hidden></video>
+        <div id="gameWin" class="win">
+          <div id="yt"></div>
+          <video id="vid" playsinline hidden></video>
+        </div>
+        <div id="faceWin" class="win facewin" hidden>
+          <div id="ytm"></div>
+          <canvas id="faceCanvas" hidden></canvas>
+        </div>
+        <img id="pic" class="pic" hidden alt="">
+        <div id="boxes" class="boxes" hidden>
+          <div class="bx face" data-k="face"><span>Facecam</span><i class="rz" aria-hidden="true"></i></div>
+          <div class="bx game" data-k="game"><span>Gameplay</span><i class="rz" aria-hidden="true"></i></div>
+        </div>
         <div id="cap" class="cap" hidden></div>
         <div id="sub" class="sub" hidden></div>
         <div id="empty" class="empty">
@@ -140,6 +158,53 @@
       </div>
     </div>
 
+    <div class="panel" id="picsPanel" hidden>
+      <div class="listhead">
+        <h2>Pictures</h2>
+        <label class="switch"><input id="picsOn" type="checkbox" role="switch"><span class="knob" aria-hidden="true"></span><span id="picsOnLabel">Off</span></label>
+      </div>
+      <p id="picsOffNote" class="muted small">Optional. Pop pictures onto the screen so jokes land harder and points stick. AI suggests where they go; you upload a picture or have AI make one.</p>
+      <div id="picsBody" hidden>
+        <div class="grid2">
+          <label>Picture style
+            <select id="picStyle"><option value="cartoon">Cartoon</option><option value="sticker">Meme sticker</option><option value="comic">Comic book</option><option value="photo">Realistic photo</option><option value="vintage">Vintage (history)</option><option value="emoji">3D emoji</option></select>
+          </label>
+          <label>Per clip, up to
+            <select id="picMax"><option value="1">1 picture</option><option value="2">2 pictures</option><option value="3">3 pictures</option><option value="5">5 pictures</option></select>
+          </label>
+        </div>
+        <div class="btnrow gen">
+          <button id="suggestPics" type="button" class="primary">Suggest pictures</button>
+          <button id="genPics" type="button" class="ghost">Make all with AI</button>
+          <span id="picsStatus" class="muted small"></span>
+        </div>
+        <p class="muted small">Edit them under each clip: change the time, rewrite the idea, upload your own, or remake one. AI pictures never copy a real person's face.</p>
+      </div>
+    </div>
+
+    <div class="panel" id="layoutPanel" hidden>
+      <div class="listhead">
+        <h2>Streamer layout</h2>
+        <label class="switch"><input id="layoutOn" type="checkbox" role="switch"><span class="knob" aria-hidden="true"></span><span id="layoutOnLabel">Off</span></label>
+      </div>
+      <p id="layoutOffNote" class="muted small">Optional. Puts the streamer's facecam on top and the gameplay underneath, in 9:16 for TikTok, Reels and Shorts.</p>
+      <div id="layoutBody" hidden>
+        <div class="grid2">
+          <label>Source <select id="layoutSrc"></select></label>
+          <label>Facecam size
+            <select id="faceShare"><option value="0.3">30% of the screen</option><option value="0.35">35% of the screen</option><option value="0.4">40% of the screen</option><option value="0.45">45% of the screen</option></select>
+          </label>
+        </div>
+        <div class="btnrow gen">
+          <button id="findFace" type="button" class="primary">Find facecam with AI</button>
+          <button id="editBoxes" type="button" class="ghost">Adjust boxes</button>
+          <span id="layoutStatus" class="muted small"></span>
+        </div>
+        <label class="check"><input id="vertPreview" type="checkbox"> Show the vertical preview in the player</label>
+        <p class="muted small">Adjust boxes: drag a box on the player to move it, drag its corner to resize. The facecam box fills the top; the gameplay box fills the bottom. Renders in 9:16 while this is on.</p>
+      </div>
+    </div>
+
     <div class="panel export" id="exportPanel" hidden>
       <h2>Export</h2>
       <div class="grid2">
@@ -180,6 +245,7 @@
   </form>
 </dialog>
 
+<input id="picFile" type="file" accept="image/*" hidden>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <div id="probe" class="probe" aria-hidden="true"><div id="ytprobe"></div></div>
 

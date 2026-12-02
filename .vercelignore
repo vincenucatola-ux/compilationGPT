@@ -3,3 +3,5 @@ render.py
 .env
 whisper_sub.py
 media/
+.venv/
+*.command

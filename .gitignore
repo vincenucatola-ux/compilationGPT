@@ -8,3 +8,4 @@ out/
 .DS_Store
 media/
 __pycache__/
+.venv/

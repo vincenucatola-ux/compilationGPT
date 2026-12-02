@@ -21,7 +21,8 @@ try {
 process.env.LOCAL_SERVER = '1';
 
 // Local extras: Whisper subtitles and links from TikTok / Twitch / Instagram (via yt-dlp).
-const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const venvPy = path.join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+const PY = process.env.PYTHON || (fs.existsSync(venvPy) ? venvPy : process.platform === 'win32' ? 'python' : 'python3');
 const has = mod => { try { return spawnSync(PY, ['-c', `import ${mod}`], { timeout: 20000 }).status === 0; } catch { return false; } };
 process.env.HAS_WHISPER = has('faster_whisper') ? '1' : '';
 process.env.HAS_YTDLP = has('yt_dlp') ? '1' : '';

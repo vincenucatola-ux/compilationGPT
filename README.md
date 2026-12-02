@@ -8,6 +8,8 @@ Describe the compilation you want. AI watches the footage, finds the moments, an
 
 ## Quick start (about 5 minutes)
 
+**On a Mac, the easy way:** double-click **Setup Mac** once. It installs everything, including Whisper and the link downloader, and opens `.env` for your key. After that, double-click **Start CompilationGPT** whenever you want to use the app.
+
 **You need:** [Node.js 18+](https://nodejs.org), [ffmpeg](https://ffmpeg.org/download.html) (only for rendering MP4s), Python 3.8+ (comes with macOS), and a free Gemini API key from https://aistudio.google.com/apikey.
 
 ```bash

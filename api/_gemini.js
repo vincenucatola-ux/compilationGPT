@@ -233,7 +233,7 @@ export async function captionClip({ key, model, source, start, end, variant, deb
     fe: Math.min(end, start + (i + 1) * size + (i < n - 1 ? CAP_OVERLAP : 0)),
   }));
   const used = new Set();
-  const parts = await Promise.all(wins.map(w => captionWindow({ key, model, source, start: w.fs, end: w.fe, opt, used })));
+  const parts = await Promise.all(wins.map((w, i) => captionWindow({ key, model, source, start: w.fs, end: w.fe, opt, used, last: i === n - 1 })));
 
   // Stitch the windows word by word. Where two windows overlap, both heard the same words:
   // find the longest run of words they agree on near the seam and splice exactly there.
@@ -251,7 +251,10 @@ export async function captionClip({ key, model, source, start, end, variant, deb
       for (let bj = 0; bj < B; bj++) {
         let len = 0;
         while (ai + len < acc.length && bj + len < words.length && acc[ai + len].n && acc[ai + len].n === words[bj + len].n) len++;
-        if (len && Math.abs(acc[ai].t - words[bj].t) > 1.2) continue; // same words, different moment (a repeated phrase)
+        // same words at a clearly different moment = a repeated phrase, not the seam. Longer runs get more
+        // slack, because one window's clock can drift a second or more while the words still line up.
+        const slack = len >= 3 ? 2.5 : len === 2 ? 1.6 : 1.2;
+        if (len && Math.abs(acc[ai].t - words[bj].t) > slack) continue;
         const score = len - 0.01 * Math.abs(acc[ai].t - seam); // longest run, then the one closest to the seam
         // two words in a row, or one distinctive word heard at about the same moment
         const ok = len >= 2 || (len === 1 && acc[ai].n.length >= 4 && Math.abs(acc[ai].t - words[bj].t) < 1.2);
@@ -263,8 +266,10 @@ export async function captionClip({ key, model, source, start, end, variant, deb
       // no agreement: keep the earlier window up to where the next window's speech actually begins
       const cut = words.length ? Math.min(Math.max(words[0].t, seam - reach), seam + reach) : seam;
       // words the earlier window timed a touch late still count, unless the next window starts with them
-      const head = new Set(words.slice(0, 4).map(x => x.n));
-      let keep = acc.filter(x => x.t < cut || (x.t < cut + 0.8 && !head.has(x.n)));
+      // (clocks drift, so allow up to the earlier window's own reach); a word is only dropped if the
+      // next window says it too
+      const head = new Set(words.slice(0, 6).map(x => x.n));
+      let keep = acc.filter(x => x.t < cut || (x.t < seam + CAP_OVERLAP + 0.5 && !head.has(x.n)));
       // a tail the next window repeats with different word breaks ("working class" / "working-class"):
       // compare letters only, and drop the earlier copy
       const headStr = words.slice(0, 8).map(x => x.n).join('');
@@ -308,13 +313,15 @@ function lineWords(lines, shift, win) {
 
 const norm = t => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-async function captionWindow({ key, model, source, start, end, opt, used }) {
+async function captionWindow({ key, model, source, start, end, opt, used, last: isLast = false }) {
   let lines = await transcribe({ key, model, source, start, end, opt, used });
   const trace = [{ from: 0, raw: lines.rawText }];
   // If speech stops being covered well before the window ends, ask for the rest once.
   const last = lines[lines.length - 1];
   const D = end - start;
-  if (last && last.end < D - 3) {
+  // Inner windows are backed up by the next window's overlap; the clip's last window is not,
+  // so there even a short unheard tail is asked for again.
+  if (last && last.end < D - (isLast ? 1.2 : 3)) {
     const from = start + last.end;
     const more = await transcribe({ key, model, source, start: from, end, opt, used, continuing: true }).catch(() => []);
     trace.push({ from: last.end, raw: more.rawText });
@@ -398,7 +405,7 @@ async function transcribe({ key, model, source, start, end, opt = CAP_VARIANTS.b
     : `Times are in SECONDS from the start of THIS piece, as decimal numbers between 0 and ${dur.toFixed(1)} (for example 7.5, never "0:07").`;
   const common = [
     `Transcribe EVERY word spoken in this ${dur.toFixed(1)}-second piece of video${continuing ? ' (it continues a clip that was already partly transcribed: start from the first words spoken here)' : ''}.`,
-    'Keep the speaker\'s exact wording and slang. Drop only filler like "um" and "uh". Never summarize, skip or shorten what is said. Write numbers the way they are spoken as digits (6, 18).',
+    'Keep the speaker\'s exact wording and slang. Drop only filler like "um" and "uh". Never summarize, skip or shorten what is said: when the speaker repeats a phrase or a sentence pattern ("no idea what... and no idea how..."), write every repetition. Write numbers the way they are spoken as digits (6, 18).',
     timing,
     'Keep going until the end of the piece: if someone is still talking near the end, include those words.',
   ];

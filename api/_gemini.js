@@ -224,7 +224,8 @@ export async function captionClip({ key, model, source, start, end, variant }) {
   const n = Math.max(1, Math.ceil(dur / opt.win - 0.25)); // a window a little over the size stays one window
   const size = dur / n;
   const wins = Array.from({ length: n }, (_, i) => ({ s: start + i * size, e: start + (i + 1) * size }));
-  const parts = await Promise.all(wins.map(w => captionWindow({ key, model, source, start: w.s, end: w.e, opt })));
+  const used = new Set();
+  const parts = await Promise.all(wins.map(w => captionWindow({ key, model, source, start: w.s, end: w.e, opt, used })));
 
   const merged = [];
   parts.forEach((lines, i) => {
@@ -237,19 +238,21 @@ export async function captionClip({ key, model, source, start, end, variant }) {
       merged.push(line);
     }
   });
-  return cleanLines(merged, { dur });
+  const out = cleanLines(merged, { dur });
+  out.models = [...used];
+  return out;
 }
 
 const norm = t => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-async function captionWindow({ key, model, source, start, end, opt }) {
-  let lines = await transcribe({ key, model, source, start, end, opt });
+async function captionWindow({ key, model, source, start, end, opt, used }) {
+  let lines = await transcribe({ key, model, source, start, end, opt, used });
   // If speech stops being covered well before the window ends, ask for the rest once.
   const last = lines[lines.length - 1];
   const D = end - start;
   if (last && last.end < D - 3) {
     const from = start + last.end;
-    const more = await transcribe({ key, model, source, start: from, end, opt, continuing: true }).catch(() => []);
+    const more = await transcribe({ key, model, source, start: from, end, opt, used, continuing: true }).catch(() => []);
     const seen = new Set(lines.slice(-3).map(l => norm(l.text)));
     for (const l of more) {
       if (seen.has(norm(l.text))) continue;
@@ -288,7 +291,14 @@ function relTime(v, { abs, start, s0, dur, lead }) {
 
 // Build subtitle lines from timed words: up to 5 words, break at punctuation and at pauses.
 function wordsToLines(words, dur) {
-  const W = words.filter(w => isFinite(w.t) && w.w && w.t > -0.5 && w.t < dur + 0.5).sort((a, b) => a.t - b.t);
+  // keep the spoken order (never sort: a time given out of order would scramble the sentence),
+  // and only let time move forward
+  const W = [];
+  for (const w of words) {
+    if (!w.w || !isFinite(w.t) || w.t < -0.5 || w.t > dur + 0.5) continue;
+    const prev = W[W.length - 1];
+    W.push({ ...w, t: prev ? Math.max(w.t, prev.t + 0.04) : w.t });
+  }
   const lines = []; let cur = [];
   W.forEach((w, i) => {
     const next = W[i + 1];
@@ -305,7 +315,7 @@ function wordsToLines(words, dur) {
   return lines;
 }
 
-async function transcribe({ key, model, source, start, end, opt = CAP_VARIANTS.base, continuing = false }) {
+async function transcribe({ key, model, source, start, end, opt = CAP_VARIANTS.base, used, continuing = false }) {
   const dur = end - start;
   const part = source.kind === 'youtube'
     ? { fileData: { fileUri: source.url } }
@@ -336,10 +346,11 @@ async function transcribe({ key, model, source, start, end, opt = CAP_VARIANTS.b
         'If a moment has no speech but a key sound matters (screaming, laughing, an explosion), you may add a short tag like [screams]. If nobody speaks at all, return an empty list.'].join('\n');
   const schema = opt.words ? wordSchema(abs) : abs ? lineSchemaAbs : captionSchema;
 
-  const { data } = await gemini(model, {
+  const { data, model: answered } = await gemini(model, {
     contents: [{ role: 'user', parts: [part, { text }] }],
     generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema, mediaResolution: 'MEDIA_RESOLUTION_LOW', maxOutputTokens: 8192 },
   }, key);
+  used?.add(answered);
   const out = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
   let parsed;
   try { parsed = JSON.parse(out); } catch { throw new Error('Could not read Gemini\'s subtitles as JSON'); }

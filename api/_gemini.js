@@ -2,7 +2,7 @@
 // Used by the Vercel functions in /api and by the local server (server.js).
 
 const API = 'https://generativelanguage.googleapis.com';
-export const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+export const DEFAULT_MODEL = (Object.entries(process.env).find(([k]) => k.toUpperCase() === 'GEMINI_MODEL')?.[1] || 'gemini-3.8-flash').trim();
 
 // ---------- time helpers ----------
 export function toSeconds(v) {
@@ -21,9 +21,16 @@ export function fmt(sec) {
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+// Env lookups ignore capitalisation (GEMINI_API_KEY, Gemini_API_KEY… all work).
+export function env(name) {
+  if (process.env[name]) return process.env[name].trim();
+  const k = Object.keys(process.env).find(x => x.toUpperCase() === name);
+  return k ? String(process.env[k]).trim() : '';
+}
+
 // ---------- optional access code (set APP_PASSWORD to lock the API) ----------
 export function checkAccess(req, res) {
-  const need = process.env.APP_PASSWORD;
+  const need = env('APP_PASSWORD');
   if (!need) return true;
   const got = String(req.headers['x-app-password'] || '');
   if (got.length === need.length) {
@@ -38,7 +45,7 @@ export function checkAccess(req, res) {
 // ---------- key resolution ----------
 export function resolveKey(req) {
   const header = req.headers['x-gemini-key'];
-  const key = process.env.GEMINI_API_KEY || (typeof header === 'string' ? header.trim() : '');
+  const key = env('GEMINI_API_KEY') || (typeof header === 'string' ? header.trim() : '');
   const demo = !key || key.toLowerCase() === 'demo' || process.env.DEMO_MODE === '1';
   return { key, demo };
 }

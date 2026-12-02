@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CompilationGPT</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111214'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23ff5a4e'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="rec" aria-hidden="true"></span>CompilationGPT</div>
+  <div class="top-r">
+    <span id="modePill" class="pill">Connecting…</span>
+    <button id="openSettings" class="ghost" type="button">Settings</button>
+  </div>
+</header>
+
+<main class="app">
+  <!-- LEFT: build the request -->
+  <section class="panel side" aria-label="Request">
+    <div class="step">
+      <h2><span class="n">1</span>Footage</h2>
+      <form id="addUrl" class="row">
+        <input id="urlIn" type="url" placeholder="Paste a YouTube link (video, stream, VOD)" autocomplete="off" aria-label="YouTube link">
+        <button type="submit">Add</button>
+      </form>
+      <label id="drop" class="drop">
+        <input id="fileIn" type="file" accept="video/*" multiple hidden>
+        <span><b>Drop a video file</b> or click to upload: Twitch VODs, game film, your own recordings</span>
+      </label>
+      <ul id="sources" class="sources"></ul>
+    </div>
+
+    <div class="step">
+      <h2><span class="n">2</span>What do you want?</h2>
+      <textarea id="prompt" rows="3" placeholder="e.g. Every catch and every drop by #12. Label which are highlights and which are lowlights."></textarea>
+      <div id="presets" class="chips" aria-label="Prompt ideas"></div>
+      <div class="grid3">
+        <label>Clips<input id="maxClips" type="number" min="1" max="40" inputmode="numeric"></label>
+        <label>Min sec<input id="minLen" type="number" min="2" max="120" inputmode="numeric"></label>
+        <label>Max sec<input id="maxLen" type="number" min="4" max="300" inputmode="numeric"></label>
+      </div>
+      <div class="grid2">
+        <label>Detail
+          <select id="detail"><option value="standard">Standard</option><option value="high">High (sports)</option></select>
+        </label>
+        <label>Order
+          <select id="order"><option value="chrono">As it happened</option><option value="best">Best first</option><option value="build">Build to the best</option></select>
+        </label>
+      </div>
+      <button id="go" class="go" type="button">Find moments</button>
+      <div id="progress" class="progress" hidden>
+        <div class="bar"><i id="progBar"></i></div>
+        <p id="progText"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- RIGHT: watch and edit -->
+  <section class="main">
+    <div class="panel stagewrap">
+      <div id="stage" class="stage">
+        <div id="yt"></div>
+        <video id="vid" playsinline hidden></video>
+        <div id="cap" class="cap" hidden></div>
+        <div id="sub" class="sub" hidden></div>
+        <div id="empty" class="empty">
+          <svg viewBox="0 0 520 220" role="img" aria-label="Clips pulled from long videos into one reel">
+            <defs><linearGradient id="g1" x1="0" x2="1"><stop offset="0" stop-color="#2a2d33"/><stop offset="1" stop-color="#1c1e22"/></linearGradient></defs>
+            <g opacity=".9">
+              <rect x="20" y="34" width="480" height="28" rx="6" fill="url(#g1)"/>
+              <rect x="20" y="78" width="480" height="28" rx="6" fill="url(#g1)"/>
+              <rect x="96" y="34" width="38" height="28" rx="5" fill="#ff5a4e"/>
+              <rect x="300" y="34" width="26" height="28" rx="5" fill="#ff5a4e"/>
+              <rect x="190" y="78" width="46" height="28" rx="5" fill="#6fd3ff"/>
+              <rect x="420" y="78" width="30" height="28" rx="5" fill="#ff5a4e"/>
+            </g>
+            <g stroke="#3a3e45" stroke-width="2" fill="none" stroke-dasharray="4 5">
+              <path d="M115 62 C115 140 170 140 170 168"/><path d="M213 106 C213 140 220 150 222 168"/>
+              <path d="M313 62 C313 140 284 140 280 168"/><path d="M435 106 C435 150 350 140 340 168"/>
+            </g>
+            <rect x="140" y="168" width="240" height="34" rx="8" fill="#17191c" stroke="#3a3e45"/>
+            <rect x="148" y="175" width="56" height="20" rx="4" fill="#ff5a4e"/><rect x="208" y="175" width="44" height="20" rx="4" fill="#6fd3ff"/>
+            <rect x="256" y="175" width="50" height="20" rx="4" fill="#ff5a4e"/><rect x="310" y="175" width="62" height="20" rx="4" fill="#ff5a4e"/>
+            <text x="20" y="24" fill="#9a9ca3" font-size="12" font-family="Inter, sans-serif">Hours of footage</text>
+            <text x="388" y="190" fill="#9a9ca3" font-size="12" font-family="Inter, sans-serif">Your reel</text>
+          </svg>
+          <p>Add footage, say what you want, and the moments show up here.</p>
+        </div>
+      </div>
+      <div class="transport">
+        <button id="playAll" type="button" class="primary" disabled>Play compilation</button>
+        <button id="prev" type="button" class="ghost" disabled aria-label="Previous clip">Prev</button>
+        <button id="next" type="button" class="ghost" disabled aria-label="Next clip">Next</button>
+        <button id="stop" type="button" class="ghost" disabled>Stop</button>
+        <span id="now" class="now"></span>
+        <span id="runtime" class="runtime"></span>
+      </div>
+      <div id="timelines" class="timelines"></div>
+    </div>
+
+    <div class="panel">
+      <div class="listhead">
+        <h2>Clips</h2>
+        <div class="listtools">
+          <button id="undo" type="button" class="ghost" hidden>Undo</button>
+          <button id="addManual" type="button" class="ghost" disabled>Add clip at playhead</button>
+        </div>
+      </div>
+      <ol id="clips" class="clips"></ol>
+      <p id="noClips" class="muted">No clips yet.</p>
+    </div>
+
+    <div class="panel subspanel" id="subsPanel" hidden>
+      <div class="listhead">
+        <h2>Subtitles</h2>
+        <label class="switch"><input id="subsOn" type="checkbox" role="switch"><span class="knob" aria-hidden="true"></span><span id="subsOnLabel">Off</span></label>
+      </div>
+      <p id="subsOffNote" class="muted small">Optional. Turn on to pick a caption style, have AI transcribe your clips, and burn the captions into the render. Your style choice is remembered.</p>
+      <div id="subsBody" hidden>
+        <div id="styles" class="styles" role="radiogroup" aria-label="Subtitle style"></div>
+        <div class="grid2">
+          <label>Position
+            <select id="subPos"><option value="lower">Lower third</option><option value="center">Center</option><option value="bottom">Bottom</option></select>
+          </label>
+          <label>Size
+            <select id="subSize"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select>
+          </label>
+        </div>
+        <div class="btnrow gen">
+          <button id="genSubs" type="button" class="primary">Generate subtitles</button>
+          <button id="redoSubs" type="button" class="ghost" hidden>Redo all</button>
+          <span id="subsStatus" class="muted small"></span>
+        </div>
+        <p class="muted small">Edit any line under each clip. Wrap a word in *asterisks* to highlight it.</p>
+      </div>
+    </div>
+
+    <div class="panel export" id="exportPanel" hidden>
+      <h2>Export</h2>
+      <div class="grid2">
+        <label>Format
+          <select id="aspect"><option value="9:16">9:16 vertical (TikTok, Shorts, Reels)</option><option value="16:9">16:9 (YouTube)</option><option value="1:1">1:1 square</option></select>
+        </label>
+        <label>Fit
+          <select id="fit"><option value="blur">Blurred background</option><option value="crop">Crop to fill</option></select>
+        </label>
+      </div>
+      <label class="check"><input id="separate" type="checkbox" checked> Also save every clip as its own short</label>
+      <label class="check"><input id="burnTitles" type="checkbox" checked> Put the clip title on screen</label>
+      <div class="btnrow">
+        <button id="dl" type="button" class="primary">Download clips.json</button>
+        <button id="copyJson" type="button" class="ghost">Copy clips.json</button>
+        <button id="copyChapters" type="button" class="ghost">Copy YouTube chapters</button>
+      </div>
+      <p class="muted">Then render the MP4s on your computer (needs ffmpeg). Put clips.json next to render.py and run:</p>
+      <div class="cmd"><code id="cmd"></code><button id="copyCmd" type="button" class="ghost sm">Copy</button></div>
+      <p id="mapNote" class="muted small"></p>
+    </div>
+  </section>
+</main>
+
+<dialog id="settings">
+  <form method="dialog" class="dlg">
+    <h2>Settings</h2>
+    <label id="accessWrap">Access code
+      <input id="accessCode" type="password" autocomplete="off" placeholder="Needed on locked deployments">
+    </label>
+    <label>Gemini API key
+      <input id="apiKey" type="password" autocomplete="off" placeholder="Only needed if the server has none">
+    </label>
+    <p class="muted small">Free key at aistudio.google.com/apikey. Stored only in this browser and sent only to your own CompilationGPT server. Leave blank or type <b>demo</b> for demo mode.</p>
+    <label>Model <input id="model" type="text" placeholder="server default"></label>
+    <label class="check"><input id="titles" type="checkbox"> Show clip titles during playback</label>
+    <div class="btnrow end"><button value="close" class="primary">Done</button></div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="probe" class="probe" aria-hidden="true"><div id="ytprobe"></div></div>
+
+<script src="https://www.youtube.com/iframe_api" async></script>
+<script src="/app.js"></script>
+</body>
+</html>

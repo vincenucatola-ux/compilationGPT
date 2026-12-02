@@ -1,0 +1,8 @@
+.env
+node_modules/
+out/
+*.mp4
+*.mov
+*.mkv
+.vercel
+.DS_Store

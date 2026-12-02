@@ -1,0 +1,81 @@
+# CompilationGPT
+
+Describe the compilation you want. AI watches the footage, finds the moments, and you get an editable clip list, a live back-to-back preview, and finished MP4s: one full compilation plus every clip as its own vertical short.
+
+> "Funniest moments from this 4-hour stream" · "Every catch and every drop by #12" · "Viral-ready clips with a hook in the first 2 seconds"
+
+---
+
+## Quick start (about 5 minutes)
+
+**You need:** [Node.js 18+](https://nodejs.org), [ffmpeg](https://ffmpeg.org/download.html) (only for rendering MP4s), Python 3.8+ (comes with macOS), and a free Gemini API key from https://aistudio.google.com/apikey.
+
+```bash
+cd compilationgpt
+cp .env.example .env        # paste your key after GEMINI_API_KEY=
+node server.js              # open http://localhost:3000
+```
+
+With no key, the app runs in **demo mode**: everything works, but the moments are sample timestamps, clearly labelled. Use it to show the flow; use a real key to show the magic.
+
+## Using it
+
+1. **Footage:** paste YouTube links (public videos, streams, VODs) or drop video files (Twitch VOD downloads, game film, your own recordings). Add several sources to build one compilation from many videos.
+2. **Ask:** type what you want or tap a preset. Pick how many clips, min/max length, and detail (*High* for sports, where jersey numbers and small details matter).
+3. **Find moments:** long videos are split into sections and scanned in parallel. The best picks across all sources are merged, de-duplicated and ranked.
+4. **Edit:** fix any start or end time, rename, reorder, turn clips off, add your own clip at the playhead. Click a red block on a timeline to jump to it.
+5. **Subtitles (optional, off by default):** flip the switch in the Subtitles panel and pick a look:
+
+   | Style | Font | Feel |
+   |---|---|---|
+   | Gaming & streams | Luckiest Guy | loud, cartoon-bold, yellow highlight, pops in |
+   | Sports | Anton | broadcast italic, condensed, gold highlight |
+   | Podcast & history | DM Serif Display | calm serif on a dark box, warm gold highlight |
+   | Scary | Creepster | creepy lettering, blood-red highlight, slow fade |
+   | IRL & vlogs | Archivo Black | heavy TikTok-style, green highlight |
+
+   Choose a position (lower third, center, bottom) and a size, then **Generate subtitles**: AI transcribes each clip into short 1–5 word lines and highlights the key word. Edit any line under its clip (wrap a word in `*asterisks*` to highlight it), or redo one clip. Your style choice is remembered. Subtitles show live in the preview and get burned into the render. Moving a clip's start time keeps its subtitles lined up with the words.
+6. **Play compilation:** previews the whole reel back to back with title cards (and subtitles, if on).
+7. **Export:** download `clips.json`, copy YouTube chapters, then render:
+
+```bash
+python3 render.py clips.json --map S1="~/Videos/stream.mp4"
+```
+
+Output in `./out/`: `compilation.mp4` plus `shorts/01_title.mp4 …`, in 9:16 vertical with a blurred background (or crop-to-fill), titles on screen and short fades. Flags: `--aspect 16:9|9:16|1:1`, `--fit blur|crop`, `--no-separate`, `--no-titles`, `--quality best`, `--out folder`. Subtitles follow what you set in the app; override with `--subs` / `--no-subs`, `--sub-style gaming|sports|doc|horror|irl`, `--sub-position lower|center|bottom`, `--sub-size s|m|l`. Subtitles need an ffmpeg built with libass (the brew, winget and ffmpeg.org builds all have it). When subtitles are on, clip titles move to the top so they don't overlap.
+
+Uploaded files are found automatically if they sit next to `clips.json`. YouTube sources need `--map` to your local copy: your own uploads (download from YouTube Studio) or files the creator sent you. The renderer never downloads anything.
+
+## Deploy (shareable link)
+
+Push the folder to GitHub, import it in Vercel, and set `GEMINI_API_KEY` in Project → Settings → Environment Variables. YouTube-link analysis works on Vercel. **File uploads only work in the local app** (`node server.js`), because Vercel functions cap uploads at about 4.5 MB. **Protect your quota:** also set `APP_PASSWORD` to any access code. The app then asks visitors for it before it will analyze anything, so only people you give the code to can spend your Gemini credits. Alternatively, leave `GEMINI_API_KEY` unset and each visitor pastes their own key in Settings.
+
+## How it works
+
+```
+public/        the editor (plain HTML/CSS/JS, YouTube IFrame player for previews)
+api/analyze    sends one section of video + your request to Gemini, gets back JSON clips
+api/captions   transcribes one clip into short timed subtitle lines
+public/fonts   the five caption fonts (open licenses included), used by the preview and the renderer
+api/_gemini    prompt, response schema, timestamp clean-up, demo-mode generator
+server.js      local server: serves the app, runs /api, streams uploads to the Gemini Files API
+render.py      ffmpeg: trim → reframe → title → fade → join, plus separate shorts
+```
+
+The model sees about one frame per second plus the audio, so it catches what's said and what's shown. Standard detail uses Gemini's low media resolution (about 100 tokens per second of video) and 30-minute sections; High uses medium resolution and 12-minute sections. Change the model with `GEMINI_MODEL` in `.env` or in Settings.
+
+**Limits to know** (Gemini, as of Dec 2026): YouTube links must be public; the free tier allows about 8 hours of YouTube video a day; uploaded files are kept by Google for 48 hours, up to 2 GB on the free tier and 20 GB on paid.
+
+## Rights
+
+The tool edits footage you supply. Whoever publishes the result is responsible for having the right to: your own content, a creator who hired or permitted you (most clipping programs), or genuine fair use such as commentary. That is why the renderer only works on local files you already have.
+
+## Roadmap ideas
+
+- Word-by-word karaoke highlighting (needs word-level timing, e.g. a local Whisper pass)
+- Custom brand style: upload your own font and colors
+- Face and subject tracking for smarter 9:16 crops
+- Twitch VOD links plus chat-spike detection as an extra "funny/hype" signal
+- Batch queue: drop 10 VODs overnight, wake up to 100 shorts
+- Search across a whole channel ("every time he rages at Valorant this month")
+- One-click posting to TikTok, YouTube Shorts and Reels

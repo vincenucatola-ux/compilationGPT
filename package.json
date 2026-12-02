@@ -1,0 +1,13 @@
+{
+  "name": "compilationgpt",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Describe the compilation you want; AI finds the moments, you edit, it renders.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

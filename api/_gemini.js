@@ -203,17 +203,28 @@ const captionSchema = {
   required: ['lines'],
 };
 
-// Subtitles are transcribed in short windows (about 20 s each, in parallel) and stitched
-// together. One call for a whole 40 s clip tends to stop early or squeeze its timestamps,
-// so captions ran out halfway through the clip.
-const CAP_WINDOW = 20;
+// Subtitles are transcribed in short windows (in parallel) and stitched together.
+// Ways of asking for timing (picked by measured sync against human-timed captions):
+//   time 'rel' = seconds from the start of the window, 'abs' = the video's own clock (M:SS.s)
+//   words      = a timestamp for every word; lines are then built here, in code
+export const CAP_VARIANTS = {
+  base: { time: 'rel', words: false, win: 20, fps: 0 },
+  abs: { time: 'abs', words: false, win: 20, fps: 0 },
+  words: { time: 'abs', words: true, win: 20, fps: 0 },
+  short: { time: 'rel', words: false, win: 10, fps: 0 },
+  absShort: { time: 'abs', words: false, win: 10, fps: 0 },
+  wordsShort: { time: 'abs', words: true, win: 10, fps: 0 },
+  wordsFps2: { time: 'abs', words: true, win: 20, fps: 2 },
+};
+export let CAP_BEST = 'base';
 
-export async function captionClip({ key, model, source, start, end }) {
+export async function captionClip({ key, model, source, start, end, variant }) {
+  const opt = CAP_VARIANTS[variant] || CAP_VARIANTS[CAP_BEST];
   const dur = end - start;
-  const n = Math.max(1, Math.ceil(dur / CAP_WINDOW - 0.25)); // a 22 s clip stays one window
+  const n = Math.max(1, Math.ceil(dur / opt.win - 0.25)); // a window a little over the size stays one window
   const size = dur / n;
   const wins = Array.from({ length: n }, (_, i) => ({ s: start + i * size, e: start + (i + 1) * size }));
-  const parts = await Promise.all(wins.map(w => captionWindow({ key, model, source, start: w.s, end: w.e })));
+  const parts = await Promise.all(wins.map(w => captionWindow({ key, model, source, start: w.s, end: w.e, opt })));
 
   const merged = [];
   parts.forEach((lines, i) => {
@@ -231,14 +242,14 @@ export async function captionClip({ key, model, source, start, end }) {
 
 const norm = t => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-async function captionWindow({ key, model, source, start, end }) {
-  let lines = await transcribe({ key, model, source, start, end });
+async function captionWindow({ key, model, source, start, end, opt }) {
+  let lines = await transcribe({ key, model, source, start, end, opt });
   // If speech stops being covered well before the window ends, ask for the rest once.
   const last = lines[lines.length - 1];
   const D = end - start;
   if (last && last.end < D - 3) {
     const from = start + last.end;
-    const more = await transcribe({ key, model, source, start: from, end, continuing: true }).catch(() => []);
+    const more = await transcribe({ key, model, source, start: from, end, opt, continuing: true }).catch(() => []);
     const seen = new Set(lines.slice(-3).map(l => norm(l.text)));
     for (const l of more) {
       if (seen.has(norm(l.text))) continue;
@@ -248,34 +259,99 @@ async function captionWindow({ key, model, source, start, end }) {
   return cleanLines(lines, { dur: D });
 }
 
-async function transcribe({ key, model, source, start, end, continuing = false }) {
+const wordSchema = (abs) => ({
+  type: 'OBJECT',
+  properties: {
+    words: {
+      type: 'ARRAY',
+      items: { type: 'OBJECT', properties: { t: abs ? { type: 'STRING' } : { type: 'NUMBER' }, w: { type: 'STRING' } }, required: ['t', 'w'] },
+    },
+  },
+  required: ['words'],
+});
+const lineSchemaAbs = {
+  type: 'OBJECT',
+  properties: { lines: { type: 'ARRAY', items: { type: 'OBJECT', properties: { start: { type: 'STRING' }, end: { type: 'STRING' }, text: { type: 'STRING' } }, required: ['start', 'end', 'text'] } } },
+  required: ['lines'],
+};
+const clock = sec => { sec = Math.max(0, sec); const m = Math.floor(sec / 60), s = sec - m * 60; return `${m}:${s.toFixed(1).padStart(4, '0')}`; };
+
+// Turn a model time into seconds from the start of our window.
+function relTime(v, { abs, start, s0, dur, lead }) {
+  const x = toSeconds(v);
+  if (!isFinite(x)) return NaN;
+  if (!abs) return x - lead;
+  // asked for the video's own clock; if it answered from the start of the piece instead, use that
+  if (s0 > dur + 2 && x < s0 - 2) return x - lead;
+  return x - start;
+}
+
+// Build subtitle lines from timed words: up to 5 words, break at punctuation and at pauses.
+function wordsToLines(words, dur) {
+  const W = words.filter(w => isFinite(w.t) && w.w && w.t > -0.5 && w.t < dur + 0.5).sort((a, b) => a.t - b.t);
+  const lines = []; let cur = [];
+  W.forEach((w, i) => {
+    const next = W[i + 1];
+    cur.push(w);
+    const text = cur.map(x => x.w).join(' ');
+    const gap = next ? next.t - w.t : 99;
+    const punct = /[.!?,;:]["')\]]?\*?$/.test(w.w);
+    if (!next || cur.length >= 5 || text.replace(/\*/g, '').length >= 24 || gap > 0.75 || (punct && cur.length >= 2)) {
+      const tail = Math.min(0.7, 0.28 + 0.055 * w.w.replace(/\*/g, '').length);
+      lines.push({ start: cur[0].t, end: next && gap <= 1.0 ? next.t : w.t + tail, text });
+      cur = [];
+    }
+  });
+  return lines;
+}
+
+async function transcribe({ key, model, source, start, end, opt = CAP_VARIANTS.base, continuing = false }) {
   const dur = end - start;
   const part = source.kind === 'youtube'
     ? { fileData: { fileUri: source.url } }
     : { fileData: { fileUri: source.fileUri, mimeType: source.mimeType || 'video/mp4' } };
   const s0 = Math.max(0, Math.floor(start));
   part.videoMetadata = { startOffset: `${s0}s`, endOffset: `${Math.ceil(end)}s` };
+  if (opt.fps) part.videoMetadata.fps = opt.fps;
   const lead = start - s0; // fraction of a second the video part starts before our window
+  const abs = opt.time === 'abs';
 
-  const text = [
-    `Transcribe EVERY word spoken in this ${dur.toFixed(1)}-second piece of video, as burned-in subtitles like TikTok and YouTube Shorts captions.`,
-    continuing ? 'This piece continues a clip that was already partly transcribed: start from the first words spoken here.' : '',
-    'Keep the speaker\'s exact wording and slang. Drop only filler like "um" and "uh". Never summarize, skip or shorten what is said.',
-    'Split into short lines of 1 to 5 words (at most about 26 characters).',
-    `Each line's start and end are in SECONDS from the start of THIS piece, as decimal numbers between 0 and ${dur.toFixed(1)} (for example 7.5, never "0:07"). Time each line to when it is actually spoken.`,
-    'Keep going until the end of the piece: if someone is still talking near the end, the last line must end near the end.',
-    'In each line, wrap the single most important or emotional word in *asterisks*, e.g. "he actually *hit* that".',
-    'If a moment has no speech but a key sound matters (screaming, laughing, an explosion), you may add a short tag like [screams]. If nobody speaks at all, return an empty list.',
-  ].filter(Boolean).join('\n');
+  const timing = abs
+    ? `Use the video's own timestamps (its clock, in M:SS.s with tenths of a second). This piece runs from ${clock(start)} to ${clock(end)}, so every time you give falls between those two.`
+    : `Times are in SECONDS from the start of THIS piece, as decimal numbers between 0 and ${dur.toFixed(1)} (for example 7.5, never "0:07").`;
+  const common = [
+    `Transcribe EVERY word spoken in this ${dur.toFixed(1)}-second piece of video${continuing ? ' (it continues a clip that was already partly transcribed: start from the first words spoken here)' : ''}.`,
+    'Keep the speaker\'s exact wording and slang. Drop only filler like "um" and "uh". Never summarize, skip or shorten what is said. Write numbers the way they are spoken as digits (6, 18).',
+    timing,
+    'Keep going until the end of the piece: if someone is still talking near the end, include those words.',
+  ];
+  const text = opt.words
+    ? [...common,
+        'Return every spoken word in order, each with t = the moment that word starts being spoken. Keep punctuation attached to the word (for example "college," or "out?").',
+        'Mark the single most important or emotional word of each sentence by wrapping it in *asterisks*, like *hit*.',
+        'If nobody speaks at all, return an empty list.'].join('\n')
+    : [...common,
+        'Write them as burned-in subtitles like TikTok and YouTube Shorts captions: short lines of 1 to 5 words (at most about 26 characters), each timed to when it is actually spoken.',
+        'In each line, wrap the single most important or emotional word in *asterisks*, e.g. "he actually *hit* that".',
+        'If a moment has no speech but a key sound matters (screaming, laughing, an explosion), you may add a short tag like [screams]. If nobody speaks at all, return an empty list.'].join('\n');
+  const schema = opt.words ? wordSchema(abs) : abs ? lineSchemaAbs : captionSchema;
 
   const { data } = await gemini(model, {
     contents: [{ role: 'user', parts: [part, { text }] }],
-    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: captionSchema, mediaResolution: 'MEDIA_RESOLUTION_LOW', maxOutputTokens: 4096 },
+    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema, mediaResolution: 'MEDIA_RESOLUTION_LOW', maxOutputTokens: 8192 },
   }, key);
   const out = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  let parsed;
+  try { parsed = JSON.parse(out); } catch { throw new Error('Could not read Gemini\'s subtitles as JSON'); }
+  const ctx = { abs, start, s0, dur, lead };
   let lines;
-  try { lines = JSON.parse(out).lines || []; } catch { throw new Error('Could not read Gemini\'s subtitles as JSON'); }
-  return cleanLines(lines, { dur: dur + lead, start: s0, lead }).map(l => ({ ...l, end: Math.min(l.end, dur) }));
+  if (opt.words) {
+    const words = (parsed.words || []).map(x => ({ t: relTime(x.t, ctx), w: String(x.w || '').replace(/[{}\\]/g, '').trim() }));
+    lines = wordsToLines(words, dur);
+  } else {
+    lines = (parsed.lines || []).map(l => ({ start: relTime(l.start, ctx), end: relTime(l.end, ctx), text: l.text }));
+  }
+  return cleanLines(lines, { dur }).map(l => ({ ...l, end: Math.min(l.end, dur) }));
 }
 
 // Lines over 5 words (or ~28 characters) are too long for vertical video: split them,

@@ -1,7 +1,7 @@
 // POST /api/captions
 // body: { source, start, end, title, model }  ->  { lines: [{start, end, text}], demo }
 // Times in the answer are seconds from the start of the clip. *word* marks the emphasised word.
-import { captionClip, checkAccess, demoCaptions, resolveKey, toSeconds } from './_gemini.js';
+import { CAP_VARIANTS, captionClip, checkAccess, demoCaptions, resolveKey, toSeconds } from './_gemini.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
@@ -18,7 +18,8 @@ export default async function handler(req, res) {
   const { key, demo } = resolveKey(req);
   try {
     if (demo) return res.status(200).json({ demo: true, lines: demoCaptions({ start, end, title: String(b.title || '') }) });
-    const lines = await captionClip({ key, model, source: b.source, start, end });
+    const variant = typeof b.variant === 'string' && CAP_VARIANTS[b.variant] ? b.variant : undefined; // test switch for the sync stress test
+    const lines = await captionClip({ key, model, source: b.source, start, end, variant });
     return res.status(200).json({ demo: false, lines });
   } catch (e) {
     return res.status(e.status && e.status < 500 ? e.status : 502).json({ error: e.message || 'Subtitles failed' });

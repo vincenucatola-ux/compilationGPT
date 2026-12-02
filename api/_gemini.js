@@ -462,6 +462,45 @@ function splitLong(l) {
   return [...splitLong({ start: l.start, end: mid, text: a }), ...splitLong({ start: mid, end, text: b })];
 }
 
+const nWords = t => t.split(/\s+/).filter(Boolean).length;
+
+// Several lines stamped at (almost) the same instant: spread them by word count up to the next line
+// instead of flashing them all at once.
+function unpack(L) {
+  for (let i = 0; i < L.length; ) {
+    let j = i;
+    while (j + 1 < L.length && L[j + 1].start - L[j].start < 0.2) j++;
+    if (j > i) {
+      const words = k => L.slice(i, k + 1).reduce((n, l) => n + nWords(l.text), 0);
+      // too little room before the next line? take the following line or two in too so nobody flashes
+      for (let g = 0; g < 2 && L[j + 1] && L[j + 1].start - L[i].start < 0.12 * words(j); g++) j++;
+      const run = L.slice(i, j + 1), w = words(j), from = run[0].start;
+      const natural = from + 0.36 * w, longest = Math.max(...run.map(l => (isFinite(l.end) ? l.end : 0)));
+      const to = L[j + 1] ? Math.min(L[j + 1].start, Math.max(natural, longest)) : Math.max(natural, longest);
+      const per = (to - from) / w;
+      let t = from;
+      run.forEach(l => { const k = nWords(l.text); l.start = t; t += per * k; l.end = t; });
+    }
+    i = j + 1;
+  }
+  return L;
+}
+
+// One or two words per line back to back reads as flicker: join them into short lines again.
+function mergeTiny(L) {
+  const out = [];
+  for (const l of L) {
+    const p = out[out.length - 1];
+    const plain = x => x.replace(/\*/g, '');
+    if (p && nWords(p.text) <= 2 && nWords(l.text) <= 2 && l.start - (isFinite(p.end) ? p.end : p.start) <= 0.25
+        && nWords(p.text) + nWords(l.text) <= 4 && plain(p.text + ' ' + l.text).length <= 24 && !/[.!?]$/.test(plain(p.text))) {
+      p.text = `${p.text} ${l.text}`; p.end = l.end; p.merged = (p.merged || 1) + 1;
+    } else out.push({ ...l });
+  }
+  // a merged line can still be followed by a lone word: let it join if room is left
+  return out;
+}
+
 export function cleanLines(lines, { dur, start = 0, lead = 0 }) {
   let L = lines
     .map(l => ({ start: Number(l.start), end: Number(l.end), text: String(l.text || '').replace(/[{}\\]/g, '').replace(/(^|\s)\*?(um+|uh+|erm)\*?[,.]?(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 600) })) // long lines are split below, never cut mid-word
@@ -472,6 +511,8 @@ export function cleanLines(lines, { dur, start = 0, lead = 0 }) {
   // keep the spoken order (sorting by time would scramble a sentence when one time is off);
   // a start that goes backwards is moved forward instead
   L.forEach((l, i) => { if (i && l.start < L[i - 1].start) l.start = L[i - 1].start + 0.05; });
+  L = unpack(L);
+  L = mergeTiny(L);
   L = L.flatMap(splitLong);
   L.forEach((l, i) => {
     const next = L[i + 1];

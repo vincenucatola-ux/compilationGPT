@@ -426,7 +426,7 @@ export async function generateImage({ key, prompt, aspect = '1:1' }) {
     { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: aspect } },
     { responseModalities: ['TEXT', 'IMAGE'] },
   ];
-  let last;
+  let last, quota = false;
   for (const m of [...new Set(IMAGE_MODELS)]) {
     for (const generationConfig of configs) {
       const r = await fetch(`${API}/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
@@ -445,13 +445,14 @@ export async function generateImage({ key, prompt, aspect = '1:1' }) {
       last = Object.assign(new Error(msg), { status: r.status });
       if (r.status === 404) break;                                   // model not offered: next model
       if (r.status === 400 && /field|unknown|invalid|not supported|modalit/i.test(msg)) continue; // try the next config shape
-      if (transient(r.status, msg)) break;                            // busy: next model
-      if (r.status === 403 || /billing|quota|permission|free tier/i.test(msg)) {
-        throw Object.assign(new Error('Image generation isn\'t available on this Gemini key (it may need billing turned on). You can still upload your own pictures.'), { status: 403 });
+      if (r.status === 403 || /billing|quota|plan|permission|free tier/i.test(msg)) {     // checked before "busy": a 429 can mean no image quota at all
+        quota = true; break;
       }
+      if (transient(r.status, msg)) break;                            // busy: next model
       throw last;
     }
   }
+  if (quota) throw Object.assign(new Error('AI pictures need billing turned on for your Gemini key (image models aren\'t in the free tier). Upload your own pictures, or turn on billing at aistudio.google.com.'), { status: 402 });
   throw last || new Error('Image generation failed');
 }
 

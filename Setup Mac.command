@@ -18,11 +18,17 @@ fi
 
 # Node (use nvm's if you have it), ffmpeg (with subtitle support), Python
 export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+# one install command, so Homebrew asks at most once (answer y)
+NEED=""
 if ! (command -v node >/dev/null 2>&1 && node -e "process.exit(+process.versions.node.split('.')[0] >= 18 ? 0 : 1)"); then
-  brew list node >/dev/null 2>&1 || brew install node
+  brew list node >/dev/null 2>&1 || NEED="$NEED node"
 fi
-brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
-brew list python@3.12 >/dev/null 2>&1 || brew install python@3.12
+brew list ffmpeg >/dev/null 2>&1 || NEED="$NEED ffmpeg"
+brew list python@3.12 >/dev/null 2>&1 || NEED="$NEED python@3.12"
+if [ -n "$NEED" ]; then
+  echo "  Installing:$NEED  (if it asks 'Do you want to proceed?', type y and press Return)"
+  brew install $NEED || { echo "Homebrew couldn't install:$NEED"; read -r -p "Press Enter to close."; exit 1; }
+fi
 PY="$(brew --prefix)/opt/python@3.12/bin/python3.12"
 
 # Whisper + downloader in a private Python folder (.venv) so nothing else on the Mac changes

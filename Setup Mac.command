@@ -18,7 +18,9 @@ fi
 
 # Node (use nvm's if you have it), ffmpeg (with subtitle support), Python
 export NVM_DIR="$HOME/.nvm"; [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
-command -v node >/dev/null 2>&1 || brew install node
+if ! (command -v node >/dev/null 2>&1 && node -e "process.exit(+process.versions.node.split('.')[0] >= 18 ? 0 : 1)"); then
+  brew list node >/dev/null 2>&1 || brew install node
+fi
 brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
 brew list python@3.12 >/dev/null 2>&1 || brew install python@3.12
 PY="$(brew --prefix)/opt/python@3.12/bin/python3.12"

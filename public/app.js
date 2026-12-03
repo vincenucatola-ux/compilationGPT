@@ -58,6 +58,7 @@ async function loadConfig() {
   try { state.cfg = await (await fetch('/api/config')).json(); } catch { state.cfg = {}; }
   updateMode();
   if (state.cfg.links) $('#urlIn').placeholder = 'YouTube, TikTok, Twitch or Instagram link';
+  listenForHandoff();
   renderSubsPanel?.();
   if (state.cfg.locked && !settings.accessCode) {
     $('#settings').showModal();
@@ -167,8 +168,11 @@ $('#projFile').onchange = async e => {
   if (!f) return;
   let p;
   try { p = JSON.parse(await f.text()); } catch { return toast('That file isn\'t a CompilationGPT project.', { err: true }); }
-  if (!Array.isArray(p.clips) || !Array.isArray(p.sources)) return toast('That file isn\'t a CompilationGPT project.', { err: true });
   if (state.clips.length && !confirm('Replace your current clips with this project?')) return;
+  await importProject(p);
+};
+async function importProject(p) {
+  if (!p || !Array.isArray(p.clips) || !Array.isArray(p.sources)) { toast('That file isn\'t a CompilationGPT project.', { err: true }); return false; }
   const map = {}, later = [];
   for (const s of p.sources) {
     const yt = s.url && ytId(s.url);
@@ -204,7 +208,56 @@ $('#projFile').onchange = async e => {
   renderAll(); refreshSub();
   toast(`Opened ${state.clips.length} clip${state.clips.length === 1 ? '' : 's'}.${later.length ? ' Downloading the linked videos again…' : ''}`);
   for (const src of later) downloadInto(src);
-};
+  return true;
+}
+
+// ---------- website -> app on this computer: hand the picked clips over and make the videos there ----------
+const APP_URL = 'http://localhost:3000';
+function handoff(project, mode) {
+  const step = $('#dlStep');
+  $('#dlProg').hidden = false; $('#dlBar').style.width = '0';
+  const w = window.open(`${APP_URL}/?handoff=1`, 'cgpt-app');
+  const fallback = msg => {
+    step.innerHTML = `${msg} <button type="button" class="ghost sm" id="saveProj">Save the project file instead</button>`;
+    $('#saveProj').onclick = () => {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }));
+      saveFile(url, 'clips.json'); setTimeout(() => URL.revokeObjectURL(url), 3000);
+    };
+  };
+  if (!w) return fallback('Your browser blocked the app window. Allow pop-ups for this site, then press Download again.');
+  step.textContent = 'Opening CompilationGPT on your computer…';
+  let sent = false;
+  const onMsg = e => {
+    if (e.origin !== APP_URL || e.source !== w || e.data?.cgpt !== 'ready' || sent) return;
+    sent = true;
+    w.postMessage({ cgpt: 'project', project, mode, name: slugName(state.lastPrompt) }, APP_URL);
+    $('#dlBar').style.width = '100%';
+    step.textContent = 'Sent to the app. Your videos are being made in the CompilationGPT tab and will land in your Downloads.';
+    window.removeEventListener('message', onMsg);
+  };
+  window.addEventListener('message', onMsg);
+  setTimeout(() => {
+    if (sent) return;
+    window.removeEventListener('message', onMsg);
+    fallback('Couldn\'t reach the app on this computer. Double-click <b>Start CompilationGPT</b> on your Mac, then press Download again.');
+  }, 12000);
+}
+// In the local app: take a project from the website tab that opened us, then make the videos
+function listenForHandoff() {
+  if (!new URLSearchParams(location.search).has('handoff') || !window.opener) return;
+  const allowed = state.cfg.handoffOrigins || [];
+  window.addEventListener('message', async e => {
+    if (!allowed.includes(e.origin) || e.data?.cgpt !== 'project') return;
+    history.replaceState(null, '', location.pathname);
+    if (!(await importProject(e.data.project))) return;
+    settings.dlMode = e.data.mode === 'single' ? 'single' : 'separate'; save();
+    state.lastPrompt = e.data.project.prompt || state.lastPrompt;
+    openSelect(true);
+    if (!state.cfg.render) return;
+    $('#dlGo').click();
+  });
+  window.opener.postMessage({ cgpt: 'ready' }, '*');
+}
 
 // TikTok, Twitch, Instagram, X... : the local app downloads them with yt-dlp, then they work like uploads
 async function addLink(url) {
@@ -1251,7 +1304,7 @@ function renderDl() {
   const busy = state.dl && ['queued', 'rendering'].includes(state.dl.status);
   $('#dlGo').disabled = !n || busy;
   $('#dlGo').textContent = busy ? 'Making your videos…' : !n ? 'Pick clips to download' : single ? `Download as 1 video (${n} clip${n > 1 ? 's' : ''})` : `Download ${n} video${n > 1 ? 's' : ''}`;
-  $('#dlNote').textContent = state.cfg.render ? '' : 'Finished videos are made by the app on your computer.';
+  $('#dlNote').textContent = state.cfg.render ? '' : state.cfg.uploads ? 'Needs ffmpeg on this computer.' : 'Opens the CompilationGPT app on your computer to make the videos (keep it running).';
 }
 $('#selectBtn').onclick = () => state.selecting ? closeSelect() : openSelect(false);
 $('#dlBtn').onclick = () => openSelect(false);
@@ -1278,8 +1331,8 @@ $('#dlGo').onclick = async () => {
   const project = exportData(picked);
   const files = $('#dlFiles'), prog = $('#dlProg');
   files.hidden = true; files.innerHTML = '';
+  if (!state.cfg.render && !state.cfg.uploads) return handoff(project, single ? 'single' : 'separate');
   if (!state.cfg.render) {
-    // the website can't make videos (it can't download the source footage): hand over the project instead
     prog.hidden = false; $('#dlBar').style.width = '0';
     $('#dlStep').innerHTML = state.cfg.uploads
       ? 'This computer needs ffmpeg to make videos. Double-click <b>Setup Mac</b> (or run <code>brew install ffmpeg</code>), then restart the app.'

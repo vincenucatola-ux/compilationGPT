@@ -34,7 +34,7 @@ PY="$(brew --prefix)/opt/python@3.12/bin/python3.12"
 # Whisper + downloader in a private Python folder (.venv) so nothing else on the Mac changes
 [ -x .venv/bin/python ] || "$PY" -m venv .venv
 .venv/bin/python -m pip install --upgrade pip -q
-.venv/bin/python -m pip install -U faster-whisper yt-dlp -q || { echo "Python packages failed to install."; read -r -p "Press Enter to close."; exit 1; }
+.venv/bin/python -m pip install -U faster-whisper yt-dlp pillow -q || { echo "Python packages failed to install."; read -r -p "Press Enter to close."; exit 1; }
 
 echo "  Downloading the Whisper model (about 470 MB, one time)..."
 .venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('small', device='auto', compute_type='int8')" >/dev/null 2>&1 && echo "  Whisper ready."

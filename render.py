@@ -410,7 +410,147 @@ def px_box(box, iw, ih):
     return cw, ch, max(0, cx), max(0, cy)
 
 
-def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=None, pics=(), audio_in="[1:a]", pic_in=2):
+# ---------------- text drawn as images (for ffmpeg builds without drawtext / libass) ----------------
+# Homebrew's current ffmpeg leaves out the text filters, so titles and subtitles are drawn with Pillow
+# and laid over the video like the picture pop-ups. Same looks as the ASS styles above.
+STYLE_FONT_FILES = {"Luckiest Guy": "LuckiestGuy-Regular.ttf", "Anton": "Anton-Regular.ttf", "DM Serif Display": "DMSerifDisplay-Regular.ttf",
+                    "Creepster": "Creepster-Regular.ttf", "Archivo Black": "ArchivoBlack-Regular.ttf"}
+
+
+def ff_filters():
+    try:
+        return subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def load_pillow():
+    """Pillow draws the text; install it into this Python the first time it's needed."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont  # noqa: F401
+        return True
+    except ImportError:
+        print("  Installing Pillow (draws titles and subtitles, one time)...", flush=True)
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pillow"], capture_output=True, text=True)
+        if r.returncode:
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--user", "--break-system-packages", "pillow"], capture_output=True, text=True)
+        try:
+            from PIL import Image, ImageDraw, ImageFont  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+
+def _rgb(h, a=255):
+    h = h.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
+
+
+def _wrap_runs(runs, font, max_w, draw, spacing):
+    """runs: [(word, is_emphasis)] -> rows of runs that fit max_w."""
+    rows, row, width = [], [], 0
+    space = draw.textlength(" ", font=font) + spacing
+    for w, em in runs:
+        ww = draw.textlength(w, font=font) + spacing * len(w)
+        if row and width + space + ww > max_w:
+            rows.append(row); row, width = [], 0
+        width += (space if row else 0) + ww
+        row.append((w, em))
+    if row:
+        rows.append(row)
+    return rows
+
+
+def text_png(path, text, W, H, st, scale):
+    """One subtitle line as a transparent PNG in the given style. Returns (w, h)."""
+    from PIL import Image, ImageDraw, ImageFont
+    size = max(12, round(st["size"] * scale))
+    fpath = os.path.join(FONTS_DIR, STYLE_FONT_FILES.get(st["font"], ""))
+    font = ImageFont.truetype(fpath, size) if os.path.isfile(fpath) else ImageFont.load_default(size)
+    text = re.sub(r"[{}\\]", "", str(text)).strip()
+    if st["upper"]:
+        text = text.upper()
+    runs = []
+    for part in re.split(r"(\*[^*]+\*)", text):
+        em = part.startswith("*") and part.endswith("*") and len(part) > 2
+        runs += [(w, em) for w in part.strip("*").split()]
+    probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    sp = st["spacing"] * scale
+    rows = _wrap_runs(runs, font, W * 0.86, probe, sp)
+    ow, sh = max(1, round(st["ow"] * scale)), round(st["shadow"] * scale)
+    asc, desc = font.getmetrics()
+    lh = asc + desc
+    pad = ow + sh + (round(size * 0.35) if st["box"] else 0) + 4
+    widths = [sum(probe.textlength(w, font=font) + sp * len(w) for w, _ in r) + probe.textlength(" ", font=font) * (len(r) - 1) for r in rows]
+    iw, ih = int(max(widths) + 2 * pad), int(lh * len(rows) + lh * 0.12 * (len(rows) - 1) + 2 * pad)
+    img = Image.new("RGBA", (iw, ih), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    if st["box"]:
+        d.rounded_rectangle([pad - round(size * 0.3), pad - round(size * 0.18), iw - pad + round(size * 0.3), ih - pad + round(size * 0.18)],
+                            radius=round(size * 0.18), fill=(20, 20, 20, 200))
+    y = pad
+    for r, rw in zip(rows, widths):
+        x = (iw - rw) / 2
+        for w, em in r:
+            col = _rgb(st["em"] if em else st["fill"])
+            for ch in w:
+                if sh:
+                    d.text((x + sh, y + sh), ch, font=font, fill=(0, 0, 0, 170), stroke_width=ow if not st["box"] else 0, stroke_fill=(0, 0, 0, 170))
+                d.text((x, y), ch, font=font, fill=col, stroke_width=0 if st["box"] else ow, stroke_fill=_rgb(st["outline"]))
+                x += d.textlength(ch, font=font) + sp
+            x += d.textlength(" ", font=font)
+        y += lh * 1.12
+    if st["italic"]:  # sports: lean it like a broadcast lower third
+        k = 0.18
+        img = img.transform((iw + int(ih * k), ih), Image.AFFINE, (1, k, -ih * k, 0, 1, 0), resample=Image.BICUBIC)
+    img.save(path)
+    return img.size
+
+
+def title_png(path, title_text, font_file, W, aspect):
+    """The clip title on a dark box, like the drawtext version."""
+    from PIL import Image, ImageDraw, ImageFont
+    size = int(W * (0.055 if aspect == "9:16" else 0.04))
+    font = ImageFont.truetype(font_file, size) if font_file and os.path.isfile(font_file) else ImageFont.load_default(size)
+    lines = title_text.split("\n")
+    probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    asc, desc = font.getmetrics()
+    lh, pad = asc + desc, size // 3
+    iw = int(max(probe.textlength(l, font=font) for l in lines) + 2 * pad)
+    ih = int(lh * len(lines) + 2 * pad)
+    img = Image.new("RGBA", (iw, ih), (0, 0, 0, 153))
+    d = ImageDraw.Draw(img)
+    for k, l in enumerate(lines):
+        d.text(((iw - probe.textlength(l, font=font)) / 2, pad + k * lh), l, font=font, fill=(255, 255, 255, 255))
+    img.save(path)
+    return img.size
+
+
+def sub_overlays(tmp, i, lines, W, H, style_key, position, size_key, dur):
+    """Subtitle lines as PNG overlays: [{file, x, y, start, end, fin, fout}]."""
+    st = STYLES.get(style_key, STYLES["gaming"])
+    portrait = H > W
+    scale = (W / 1080 if portrait else H / 1080) * SUB_SIZE.get(size_key, 1.0)
+    out = []
+    for k, l in enumerate(lines):
+        a, b = max(0.0, float(l["start"])), min(dur, float(l["end"]))
+        if not str(l.get("text", "")).strip() or b - a < 0.05:
+            continue
+        f = os.path.join(tmp, f"sub{i}_{k}.png")
+        w, h = text_png(f, l["text"], W, H, st, scale)
+        if position == "center":
+            y = (H - h) / 2
+        elif position == "bottom":
+            y = H - round(H * (0.10 if portrait else 0.05)) - h
+        else:
+            y = H - round(H * (0.27 if portrait else 0.11)) - h
+        out.append(dict(file=f, x=int((W - w) / 2), y=int(y), start=a, end=b,
+                        fin=0.04 if st["pop"] else 0.12, fout=0.0 if st["pop"] else 0.08))
+    return out
+
+
+def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=None, pics=(), audio_in="[1:a]", pic_in=2,
+                 overlays=(), ov_in=None, title_img=None):
     fade = min(0.25, dur / 6)
     if stack:  # facecam crop on top, gameplay crop below, a thin dark seam between them
         FH, GH = stack["fh"], H - stack["fh"]
@@ -449,10 +589,22 @@ def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=
                   f"{cur}[p{j}]overlay=x=(W-w)/2:y={yc}-h/2:enable='between(t,{at:.2f},{at + d:.2f})'[o{j}]")
             cur = f"[o{j}]"
 
+    # text drawn as images (titles / subtitles when ffmpeg has no text filters)
+    if ov_in is None:
+        ov_in = pic_in + len(pics)
+    for k, o in enumerate(overlays):
+        a, b = o["start"], o["end"]
+        fx = f"fade=t=in:st={a:.2f}:d={o['fin']:.2f}:alpha=1" if o["fin"] else "null"
+        if o["fout"] and b - o["fout"] > a:
+            fx += f",fade=t=out:st={b - o['fout']:.2f}:d={o['fout']:.2f}:alpha=1"
+        v += (f";[{ov_in + k}:v]format=rgba,{fx}[tx{k}];"
+              f"{cur}[tx{k}]overlay=x={o['x']}:y={o['y']}:enable='between(t,{a:.2f},{b:.2f})'[ox{k}]")
+        cur = f"[ox{k}]"
+
     chain = []
     if ass_file:
         chain.append(f"subtitles=filename='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS_DIR)}'")
-    if title_file and font:
+    if title_file and font and not title_img:
         size = int(W * (0.055 if aspect == "9:16" else 0.04))
         if stack:   # just under the seam, so it never covers the streamer's face
             y = str(stack["fh"] + 36)
@@ -531,13 +683,20 @@ def main():
     sub_style = args.sub_style or so.get("style", "gaming")
     sub_pos = args.sub_position or so.get("position", "lower")
     sub_size = args.sub_size or so.get("size", "m")
-    if subs:
-        flt = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True).stdout
-        if " subtitles " not in flt:
-            print("  (This ffmpeg was built without libass, so subtitles are skipped. The ffmpeg from brew, winget or ffmpeg.org includes it.)")
-            subs = False
-        elif not os.path.isdir(FONTS_DIR):
-            print(f"  (fonts folder not found next to render.py; subtitles will use a fallback font)")
+    flt = ff_filters()
+    # Homebrew's ffmpeg (and other slim builds) has no drawtext / libass: draw the text as images instead
+    force_img = os.environ.get("CGPT_TEXT_AS_IMAGES") == "1"   # also handy for testing
+    img_subs = subs and (force_img or " subtitles " not in flt)
+    img_titles = titles and (force_img or " drawtext " not in flt)
+    if (img_subs or img_titles) and not load_pillow():
+        if img_subs:
+            print("  (Couldn't set up Pillow, and this ffmpeg can't draw subtitles, so they're skipped.)")
+            subs = img_subs = False
+        if img_titles:
+            print("  (Couldn't set up Pillow, and this ffmpeg can't draw titles, so they're skipped.)")
+            titles = img_titles = False
+    if subs and not os.path.isdir(FONTS_DIR):
+        print(f"  (fonts folder not found next to render.py; subtitles will use a fallback font)")
     media_dir = args.media_dir or os.path.dirname(os.path.abspath(args.clips))
 
     # resolve each source to a local file
@@ -605,7 +764,10 @@ def main():
                     sync_note = "subtitles kept as timed (no clear pauses to sync to)"
             else:
                 sync_note = ""
-            if subs and c.get("captions"):
+            overlays = []
+            if subs and c.get("captions") and img_subs:
+                overlays = sub_overlays(tmp, i, c["captions"], W, H, sub_style, sub_pos, sub_size, dur)
+            elif subs and c.get("captions"):
                 ass_file = os.path.join(tmp, f"s{i}.ass")
                 if not write_ass(ass_file, c["captions"], W, H, aspect, sub_style, sub_pos, sub_size):
                     ass_file = None
@@ -629,6 +791,17 @@ def main():
                         fh_.write(base64.b64decode(m.group(1)))
                     pic_files.append((pf, pic))
             pics_total += len(pic_files)
+            if title_file and img_titles:
+                tf_png = os.path.join(tmp, f"t{i}.png")
+                with open(title_file, encoding="utf-8") as tf:
+                    tw, th = title_png(tf_png, tf.read(), font, W, aspect)
+                if stack:
+                    ty = stack["fh"] + 36
+                elif aspect == "9:16":
+                    ty = int(H * 0.12)
+                else:
+                    ty = int(H * (0.06 if (subs and c.get("captions")) else 0.80))
+                overlays.append(dict(file=tf_png, x=int((W - tw) / 2), y=ty, start=0.0, end=min(2.8, dur), fin=0.0, fout=0.15))
             out = os.path.join(tmp, f"seg_{i:03d}.mp4")
             cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                    "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", src]
@@ -639,8 +812,11 @@ def main():
                 audio_in, pic_in = "[1:a]", 2
             for pf, _ in pic_files:
                 cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", pf]
+            for o in overlays:
+                cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", o["file"]]
             fc = build_filter(W, H, fit, dur, title_file, font, aspect, ass_file, stack=stack,
-                              pics=[p for _, p in pic_files], audio_in=audio_in, pic_in=pic_in)
+                              pics=[p for _, p in pic_files], audio_in=audio_in, pic_in=pic_in,
+                              overlays=overlays, ov_in=pic_in + len(pic_files), title_img=img_titles)
             cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",
                     "-c:v", "libx264", "-preset", preset, "-crf", crf, "-c:a", "aac", "-b:a", "160k", "-ac", "2",
                     "-movflags", "+faststart", out]

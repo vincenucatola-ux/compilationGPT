@@ -160,6 +160,52 @@ $('#addUrl').addEventListener('submit', async e => {
   renderSources(); renderTimelines();
 });
 
+// ---------- open a saved project (clips.json from Download / Export) ----------
+$('#openProj').onclick = () => $('#projFile').click();
+$('#projFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  let p;
+  try { p = JSON.parse(await f.text()); } catch { return toast('That file isn\'t a CompilationGPT project.', { err: true }); }
+  if (!Array.isArray(p.clips) || !Array.isArray(p.sources)) return toast('That file isn\'t a CompilationGPT project.', { err: true });
+  if (state.clips.length && !confirm('Replace your current clips with this project?')) return;
+  const map = {}, later = [];
+  for (const s of p.sources) {
+    const yt = s.url && ytId(s.url);
+    let src = yt && state.sources.find(x => x.videoId === yt);
+    if (!src && yt) {
+      src = { id: 'S' + nextSrc++, kind: 'youtube', videoId: yt, url: `https://www.youtube.com/watch?v=${yt}`, title: s.title || `YouTube video ${yt}`, duration: s.duration || null, status: 'ready' };
+      state.sources.push(src);
+    } else if (!src) {
+      src = { id: 'S' + nextSrc++, kind: 'file', url: s.url || null, title: s.title || s.fileName || 'Video', duration: s.duration || null, status: 'error', err: 'Add this video again', mimeType: 'video/mp4' };
+      const id = s.localPath ? s.localPath.split(/[\\/]/).pop() : null;
+      const there = id && state.cfg.uploads && (await fetch(`/media/${encodeURIComponent(id)}`, { method: 'HEAD' }).catch(() => null))?.ok;
+      if (there) Object.assign(src, { localId: id, localPath: s.localPath, fileName: id, objectUrl: `/media/${encodeURIComponent(id)}`, status: 'ready', err: null });
+      else if (s.url && state.cfg.links) later.push(src);
+      state.sources.push(src);
+    }
+    if (s.layout?.face) src.layout = s.layout;
+    map[s.id] = src.id;
+  }
+  state.prev = state.clips.length ? state.clips : null;
+  state.clips = p.clips.filter(c => map[c.sourceId]).map(c => ({
+    id: nextClip++, sourceId: map[c.sourceId], start: +c.start, end: +c.end, title: c.title || 'Clip', reason: c.reason || '', category: c.category || 'funny', score: c.score ?? 5, on: true,
+    captions: c.captions || [], pics: (c.pics || []).map(x => ({ at: x.at, dur: x.dur, idea: x.idea || '', img: x.data })),
+  }));
+  state.selecting = false;
+  state.lastPrompt = p.prompt || '';
+  const r = p.render || {};
+  Object.assign(settings, {
+    aspect: r.aspect || settings.aspect, fit: r.fit || settings.fit, burnTitles: r.titles ?? settings.burnTitles,
+    subsOn: !!r.subtitles?.enabled, subStyle: r.subtitles?.style || settings.subStyle, subPos: r.subtitles?.position || settings.subPos, subSize: r.subtitles?.size || settings.subSize,
+    layoutOn: !!r.layout?.enabled, faceShare: Number(r.layout?.faceShare || settings.faceShare), picsOn: state.clips.some(c => c.pics.length) || settings.picsOn,
+  });
+  save(); syncInputs(); updateMode();
+  renderAll(); refreshSub();
+  toast(`Opened ${state.clips.length} clip${state.clips.length === 1 ? '' : 's'}.${later.length ? ' Downloading the linked videos again…' : ''}`);
+  for (const src of later) downloadInto(src);
+};
+
 // TikTok, Twitch, Instagram, X... : the local app downloads them with yt-dlp, then they work like uploads
 async function addLink(url) {
   let u; try { u = new URL(url); } catch {}
@@ -172,8 +218,12 @@ async function addLink(url) {
   if (state.sources.some(s => s.url === u.href)) return toast('That video is already added.');
   const src = { id: 'S' + nextSrc++, kind: 'file', url: u.href, title: u.hostname.replace(/^www\./, ''), site: '', duration: null, status: 'downloading', pct: 0, mimeType: 'video/mp4' };
   state.sources.push(src); $('#urlIn').value = ''; renderSources();
+  await downloadInto(src);
+}
+async function downloadInto(src) {
+  src.status = 'downloading'; src.pct = 0;
   try {
-    const { job } = await api('/api/fetch', { url: u.href });
+    const { job } = await api('/api/fetch', { url: src.url });
     for (;;) {
       await new Promise(r => setTimeout(r, 1000));
       const r = await fetch(`/api/fetch?job=${encodeURIComponent(job)}`, { headers: authHeaders() });
@@ -314,7 +364,11 @@ $('#target').addEventListener('change', e => {
 });
 
 // ---------- settings fields ----------
+const bound = [];
+// put every bound control back in step with settings (after opening a project)
+const syncInputs = () => bound.forEach(([id, key]) => { const el = $('#' + id); if (el.type === 'checkbox') el.checked = !!settings[key]; else el.value = settings[key]; });
 const bind = (id, key, num) => {
+  bound.push([id, key]);
   const el = $('#' + id);
   if (el.type === 'checkbox') el.checked = !!settings[key]; else el.value = settings[key];
   el.addEventListener('change', () => {

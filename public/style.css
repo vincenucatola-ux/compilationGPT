@@ -276,3 +276,4 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 details.adv{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 details.adv summary{cursor:pointer;color:var(--muted);font-size:13px}
 @media (max-width:560px){.dl-mode{grid-template-columns:1fr}}
+.openproj{margin-top:10px;width:100%}

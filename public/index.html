@@ -127,7 +127,28 @@
         <div class="listtools">
           <button id="undo" type="button" class="ghost" hidden>Undo</button>
           <button id="addManual" type="button" class="ghost" disabled>Add clip at playhead</button>
+          <button id="selectBtn" type="button" class="ghost" disabled>Select clips</button>
+          <button id="dlBtn" type="button" class="primary" disabled>Download</button>
         </div>
+      </div>
+      <div id="dlbar" class="dlbar" hidden>
+        <div class="dl-top">
+          <b id="selCount">0 selected</b>
+          <button id="selAll" type="button" class="ghost sm">Select all</button>
+          <button id="selNone" type="button" class="ghost sm">Clear</button>
+          <span class="muted small">Tick the clips you want to save.</span>
+        </div>
+        <div class="dl-mode" role="radiogroup" aria-label="Save as">
+          <label class="opt"><input type="radio" name="dlMode" value="separate"><span><b>Separate videos</b><small>One MP4 per clip, ready to post</small></span></label>
+          <label class="opt"><input type="radio" name="dlMode" value="single"><span><b>One video</b><small>All picked clips back to back</small></span></label>
+        </div>
+        <div class="dl-go">
+          <button id="dlGo" type="button" class="primary">Download</button>
+          <button id="selDone" type="button" class="ghost">Close</button>
+          <span id="dlNote" class="muted small"></span>
+        </div>
+        <div id="dlProg" class="dlprog" hidden><div class="bar"><i id="dlBar"></i></div><span id="dlStep" class="small"></span></div>
+        <ul id="dlFiles" class="dlfiles" hidden></ul>
       </div>
       <ol id="clips" class="clips"></ol>
       <p id="noClips" class="muted">No clips yet.</p>
@@ -222,16 +243,23 @@
           <select id="fit"><option value="blur">Blurred background</option><option value="crop">Crop to fill</option></select>
         </label>
       </div>
-      <label class="check"><input id="separate" type="checkbox" checked> Also save every clip as its own short</label>
       <label class="check"><input id="burnTitles" type="checkbox" checked> Put the clip title on screen</label>
       <div class="btnrow">
-        <button id="dl" type="button" class="primary">Download clips.json</button>
-        <button id="copyJson" type="button" class="ghost">Copy clips.json</button>
+        <button id="dlVideos" type="button" class="primary">Download videos</button>
         <button id="copyChapters" type="button" class="ghost">Copy YouTube chapters</button>
       </div>
-      <p class="muted">Then render the MP4s on your computer (needs ffmpeg). Put clips.json next to render.py and run:</p>
-      <div class="cmd"><code id="cmd"></code><button id="copyCmd" type="button" class="ghost sm">Copy</button></div>
-      <p id="mapNote" class="muted small"></p>
+      <p class="muted small">Pick the clips, choose separate videos or one video, and you get finished MP4s with your subtitles, layout and pictures, ready to upload.</p>
+      <details class="adv">
+        <summary>Advanced: render it yourself with render.py</summary>
+        <label class="check"><input id="separate" type="checkbox" checked> Also save every clip as its own short</label>
+        <div class="btnrow">
+          <button id="dl" type="button" class="ghost">Download clips.json</button>
+          <button id="copyJson" type="button" class="ghost">Copy clips.json</button>
+        </div>
+        <p class="muted small">Put clips.json next to render.py and run:</p>
+        <div class="cmd"><code id="cmd"></code><button id="copyCmd" type="button" class="ghost sm">Copy</button></div>
+        <p id="mapNote" class="muted small"></p>
+      </details>
     </div>
   </section>
 </main>

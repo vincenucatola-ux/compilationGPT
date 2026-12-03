@@ -12,5 +12,6 @@ export default function handler(req, res) {
     // local extras (server.js checks what's installed): free Whisper subtitles, links from TikTok / Twitch / Instagram
     whisper: process.env.LOCAL_SERVER === '1' && !!process.env.HAS_WHISPER,
     links: process.env.LOCAL_SERVER === '1' && !!process.env.HAS_YTDLP,
+    render: process.env.LOCAL_SERVER === '1' && !!process.env.HAS_FFMPEG,
   });
 }

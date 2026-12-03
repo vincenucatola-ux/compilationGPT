@@ -26,8 +26,16 @@ const PY = process.env.PYTHON || (fs.existsSync(venvPy) ? venvPy : process.platf
 const has = mod => { try { return spawnSync(PY, ['-c', `import ${mod}`], { timeout: 20000 }).status === 0; } catch { return false; } };
 process.env.HAS_WHISPER = has('faster_whisper') ? '1' : '';
 process.env.HAS_YTDLP = has('yt_dlp') ? '1' : '';
+process.env.HAS_FFMPEG = (() => { try { return spawnSync('ffmpeg', ['-version'], { timeout: 20000 }).status === 0; } catch { return false; } })() ? '1' : '';
 const MEDIA = path.join(root, 'media');
 fs.mkdirSync(MEDIA, { recursive: true });
+const RENDERS = path.join(MEDIA, 'renders');
+fs.mkdirSync(RENDERS, { recursive: true });
+// finished downloads are kept for a day
+for (const d of fs.readdirSync(RENDERS)) {
+  const p = path.join(RENDERS, d);
+  try { if (Date.now() - fs.statSync(p).mtimeMs > 24 * 3600 * 1000) fs.rmSync(p, { recursive: true, force: true }); } catch {}
+}
 
 const { default: analyze } = await import('./api/analyze.js');
 const { default: config } = await import('./api/config.js');
@@ -47,9 +55,9 @@ function shim(res) {
   return res;
 }
 
-async function readJson(req) {
+async function readJson(req, max = 1e6) {
   let raw = '';
-  for await (const chunk of req) { raw += chunk; if (raw.length > 1e6) throw new Error('Body too large'); }
+  for await (const chunk of req) { raw += chunk; if (raw.length > max) throw new Error('Body too large'); }
   return raw ? JSON.parse(raw) : {};
 }
 
@@ -204,6 +212,63 @@ async function whisper(req, res, b) {
   res.status(200).json({ demo: false, engine: 'whisper', model: r.model, lines });
 }
 
+// ---------- Download: render the chosen clips into finished MP4s (render.py) ----------
+const renders = new Map();
+let renderQueue = Promise.resolve();
+function startRender(req, res, b) {
+  if (!process.env.HAS_FFMPEG) return res.status(400).json({ error: 'Making videos needs ffmpeg. On a Mac: brew install ffmpeg (or double-click Setup Mac), then restart the app.' });
+  const project = b.project;
+  if (!project || !Array.isArray(project.clips) || !project.clips.length) return res.status(400).json({ error: 'Pick at least one clip.' });
+  const single = b.mode === 'single';
+  const id = crypto.randomBytes(6).toString('hex');
+  const dir = path.join(RENDERS, id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'clips.json'), JSON.stringify(project));
+  const name = String(b.name || 'compilation').slice(0, 80);
+  const job = { id, status: 'queued', mode: single ? 'single' : 'separate', done: 0, total: project.clips.length, step: 'Waiting…', files: [] };
+  renders.set(id, job);
+  const args = [path.join(root, 'render.py'), path.join(dir, 'clips.json'), '--out', dir, '--media-dir', MEDIA];
+  args.push(...(single ? ['--no-separate', '--name', name] : ['--no-compilation']));
+  const run = () => new Promise(resolve => {
+    job.status = 'rendering'; job.step = 'Starting…';
+    const p = spawn(PY, args, { cwd: dir });
+    let err = '', buf = '';
+    const onLine = line => {
+      const m = line.match(/\[(\d+)\/(\d+)\]\s*(.*?)\s{2}\(/);
+      if (m) { job.done = +m[1] - 1; job.total = +m[2]; job.step = `Making clip ${m[1]} of ${m[2]}: ${m[3]}`; }
+      else if (/Downloading/.test(line)) job.step = 'Downloading the source video (first time only)…';
+      else if (/Joining the clips/.test(line)) { job.done = job.total; job.step = 'Joining into one video…'; }
+    };
+    p.stdout.on('data', d => { buf += d; const parts = buf.split(/\r?\n/); buf = parts.pop(); parts.forEach(onLine); });
+    p.stderr.on('data', d => { err = (err + d).slice(-3000); });
+    p.on('close', code => {
+      if (buf) onLine(buf);
+      const files = [];
+      const add = (f, label) => { const st = fs.statSync(f); files.push({ name: path.basename(f), label, size: st.size, url: `/renders/${id}/${encodeURIComponent(path.relative(dir, f).split(path.sep).join('/'))}` }); };
+      const shorts = path.join(dir, 'shorts');
+      if (fs.existsSync(shorts)) fs.readdirSync(shorts).filter(f => f.endsWith('.mp4')).sort().forEach(f => add(path.join(shorts, f), 'clip'));
+      fs.readdirSync(dir).filter(f => f.endsWith('.mp4')).forEach(f => add(path.join(dir, f), 'compilation'));
+      if (code || !files.length) {
+        job.status = 'error';
+        job.error = (err.match(/Error: ([\s\S]*)/) || [])[1]?.trim().slice(0, 600) || err.trim().split('\n').slice(-3).join(' ').slice(0, 600) || 'The render stopped.';
+      } else { job.status = 'done'; job.done = job.total; job.step = 'Done'; job.files = files; }
+      resolve();
+    });
+    p.on('error', e => { job.status = 'error'; job.error = `Couldn't start Python: ${e.message}`; resolve(); });
+  });
+  const q = renderQueue.then(run);
+  renderQueue = q.catch(() => {});
+  res.status(200).json({ job: id });
+}
+function serveRender(req, res, rel) {
+  const parts = rel.split('/').map(decodeURIComponent);
+  const file = path.join(RENDERS, ...parts);
+  if (!file.startsWith(RENDERS + path.sep) || !file.endsWith('.mp4') || !fs.existsSync(file)) return res.status(404).end('Not found');
+  const size = fs.statSync(file).size;
+  res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': size, 'Content-Disposition': `attachment; filename="${path.basename(file).replace(/"/g, '')}"` });
+  fs.createReadStream(file).pipe(res);
+}
+
 // Downloaded and uploaded videos play in the browser straight from ./media (with seeking)
 function serveMedia(req, res, id) {
   const file = mediaPath(id);
@@ -232,6 +297,9 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/fetch' && req.method === 'POST') { if (!checkAccess(req, res)) return; return startFetch(req, res, await readJson(req)); }
     if (url.pathname === '/api/fetch') { const j = jobs.get(url.searchParams.get('job')); return j ? res.status(200).json(j) : res.status(404).json({ error: 'Unknown download' }); }
     if (url.pathname === '/api/whisper' && req.method === 'POST') return await whisper(req, res, await readJson(req));
+    if (url.pathname === '/api/render' && req.method === 'POST') { if (!checkAccess(req, res)) return; return startRender(req, res, await readJson(req, 200e6)); }
+    if (url.pathname === '/api/render') { const j = renders.get(url.searchParams.get('job')); return j ? res.status(200).json(j) : res.status(404).json({ error: 'Unknown render' }); }
+    if (url.pathname.startsWith('/renders/')) return serveRender(req, res, url.pathname.slice(9));
     if (url.pathname.startsWith('/media/')) return serveMedia(req, res, decodeURIComponent(url.pathname.slice(7)));
 
     let p = decodeURIComponent(url.pathname);
@@ -255,5 +323,6 @@ server.listen(PORT, () => {
     ? '  No GEMINI_API_KEY found: running in DEMO mode (sample moments). Add a key to .env or in the app settings.\n'
     : '  Gemini key loaded. Real analysis is on.');
   console.log(`  Whisper subtitles: ${process.env.HAS_WHISPER ? 'on' : 'off (pip install faster-whisper)'}`);
+  console.log(`  Download finished videos: ${process.env.HAS_FFMPEG ? 'on' : 'off (needs ffmpeg)'}`);
   console.log(`  TikTok / Twitch / Instagram links: ${process.env.HAS_YTDLP ? 'on' : 'off (pip install yt-dlp)'}\n`);
 });

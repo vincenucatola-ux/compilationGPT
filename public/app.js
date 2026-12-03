@@ -1,6 +1,7 @@
 {
 // ================= CompilationGPT front end =================
 const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const fmt = (sec, short) => {
@@ -19,7 +20,7 @@ const parseTime = v => {
 
 // ---------- persistent settings (this browser only) ----------
 const DEFAULTS = { maxClips: 10, minLen: 8, maxLen: 40, detail: 'standard', order: 'chrono', titles: true, apiKey: '', model: '', aspect: '9:16', fit: 'blur', separate: true, burnTitles: true,
-  subsOn: false, subEngine: 'auto', subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
+  subsOn: false, subEngine: 'auto', dlMode: 'separate', subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
   mode: 'moments', target: 180, picsOn: false, picStyle: 'cartoon', picMax: 3, layoutOn: false, faceShare: 0.35, vertPreview: true };
 
 // Subtitle looks. Keep in sync with STYLES in render.py and .cs-* in style.css.
@@ -36,7 +37,7 @@ let settings = { ...DEFAULTS };
 try { settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('cgpt.settings') || '{}') }; } catch {}
 const save = () => { try { localStorage.setItem('cgpt.settings', JSON.stringify(settings)); } catch {} };
 
-const state = { cfg: {}, sources: [], clips: [], prev: null, lastPrompt: '', busy: false, subBusy: false, queue: [], qi: -1, cur: null, openCaps: new Set(), openPics: new Set(), picBusy: false, editBoxes: false, layoutSrcId: null };
+const state = { cfg: {}, sources: [], clips: [], prev: null, lastPrompt: '', busy: false, subBusy: false, queue: [], qi: -1, cur: null, openCaps: new Set(), openPics: new Set(), picBusy: false, editBoxes: false, layoutSrcId: null, selecting: false, sel: new Set(), dl: null };
 // handle for debugging and automated tests (functions are hoisted; settings via getter since it's reassigned)
 window.cgpt = { state, get settings() { return settings; }, renderAll: (...a) => renderAll(...a), playSingle: (...a) => playSingle(...a) };
 let nextSrc = 1, nextClip = 1, nextPic = 1, picTarget = null;
@@ -407,6 +408,7 @@ async function findMoments() {
   }
   state.prev = state.clips.length ? state.clips : null;
   state.clips = kept.slice(0, want).map(c => ({ ...c, id: nextClip++, on: true }));
+  state.selecting = false;
   state.lastPrompt = prompt;
   orderClips();
   setProg(1, `Found ${state.clips.length} clips${demo ? ' (demo samples)' : ''}${errors.length ? ` · ${errors.length} section${errors.length > 1 ? 's' : ''} failed` : ''}.`);
@@ -429,6 +431,7 @@ function finishCondense(found, prompt, errors, demo) {
   }
   state.prev = state.clips.length ? state.clips : null;
   state.clips = segs.map(c => ({ ...c, id: nextClip++, on: true }));
+  state.selecting = false;
   state.lastPrompt = prompt || 'Condensed cut';
   // a condensed cut plays as one continuous video: no title cards between segments
   settings.titles = false; settings.burnTitles = false; save();
@@ -453,8 +456,10 @@ $('#undo').onclick = () => { if (!state.prev) return; state.clips = state.prev; 
 function renderClips() {
   const ol = $('#clips');
   ol.innerHTML = state.clips.map((c, i) => `
-    <li class="clip${c.on ? '' : ' off'}${state.cur?.clip === c ? ' cur' : ''}" data-id="${c.id}">
-      <div class="num">${i + 1}</div>
+    <li class="clip${c.on || state.selecting ? '' : ' off'}${state.cur?.clip === c ? ' cur' : ''}${state.selecting ? (state.sel.has(c.id) ? ' picked' : ' unpicked') : ''}" data-id="${c.id}">
+      ${state.selecting
+        ? `<label class="pick" title="Save this clip"><input type="checkbox" class="pickbox" ${state.sel.has(c.id) ? 'checked' : ''} aria-label="Save clip ${i + 1}: ${esc(c.title)}"></label>`
+        : `<div class="num">${i + 1}</div>`}
       <div>
         <input class="ttl" value="${esc(c.title)}" aria-label="Clip title">
         <p class="why">${esc(c.reason)}</p>
@@ -571,7 +576,7 @@ $('#clips').addEventListener('click', e => {
   renderAll();
 });
 $('#clips').addEventListener('change', e => {
-  const li = e.target.closest('.clip'); if (!li) return;
+  const li = e.target.closest('.clip'); if (!li || e.target.classList.contains('pickbox')) return;
   const c = state.clips.find(x => x.id === Number(li.dataset.id));
   if (e.target.classList.contains('ttl')) { c.title = e.target.value.trim() || c.title; return renderExport(); }
   const pe = e.target.closest('.pe');
@@ -1128,8 +1133,8 @@ new ResizeObserver(() => { applyVert(); placeBoxes(); }).observe($('#stage'));
 vid.addEventListener('loadedmetadata', () => { applyVert(); placeBoxes(); });
 
 // ---------- export ----------
-function exportData() {
-  const on = state.clips.filter(c => c.on);
+function exportData(list) {
+  const on = list || state.clips.filter(c => c.on);
   return {
     app: 'CompilationGPT', version: 1, created: new Date().toISOString(), prompt: state.lastPrompt,
     render: {
@@ -1164,6 +1169,101 @@ async function copy(text, what) {
   try { await navigator.clipboard.writeText(text); toast(`${what} copied.`); }
   catch { toast('Copy was blocked by the browser. Select the text and copy it manually.', { err: true }); }
 }
+// ---------- select + download finished videos ----------
+const slugName = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 50) || 'compilation';
+function openSelect(preselectAll) {
+  if (!state.clips.length) return;
+  if (!state.selecting) {
+    state.selecting = true;
+    state.sel = new Set(state.clips.filter(c => preselectAll || c.on).map(c => c.id));
+  }
+  renderClips(); renderDl();
+  $('#dlbar').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+function closeSelect() { state.selecting = false; renderClips(); renderDl(); }
+function renderDl() {
+  const bar = $('#dlbar');
+  bar.hidden = !state.selecting;
+  $('#selectBtn').disabled = !state.clips.length;
+  $('#dlBtn').disabled = !state.clips.length;
+  $('#selectBtn').textContent = state.selecting ? 'Done selecting' : 'Select clips';
+  if (!state.selecting) return;
+  state.sel = new Set([...state.sel].filter(id => state.clips.some(c => c.id === id)));
+  const n = state.sel.size, single = settings.dlMode === 'single';
+  $$('input[name=dlMode]').forEach(r => { r.checked = r.value === (single ? 'single' : 'separate'); });
+  const picked = state.clips.filter(c => state.sel.has(c.id));
+  const secs = picked.reduce((a, c) => a + (c.end - c.start), 0);
+  $('#selCount').textContent = `${n} of ${state.clips.length} selected${n ? ` · ${fmt(secs, true)}` : ''}`;
+  const busy = state.dl && ['queued', 'rendering'].includes(state.dl.status);
+  $('#dlGo').disabled = !n || busy;
+  $('#dlGo').textContent = busy ? 'Making your videos…' : !n ? 'Pick clips to download' : single ? `Download as 1 video (${n} clip${n > 1 ? 's' : ''})` : `Download ${n} video${n > 1 ? 's' : ''}`;
+  $('#dlNote').textContent = state.cfg.render ? '' : 'Finished videos are made by the app on your computer.';
+}
+$('#selectBtn').onclick = () => state.selecting ? closeSelect() : openSelect(false);
+$('#dlBtn').onclick = () => openSelect(false);
+$('#dlVideos').onclick = () => openSelect(false);
+$('#selDone').onclick = closeSelect;
+$('#selAll').onclick = () => { state.sel = new Set(state.clips.map(c => c.id)); renderClips(); renderDl(); };
+$('#selNone').onclick = () => { state.sel.clear(); renderClips(); renderDl(); };
+$$('input[name=dlMode]').forEach(r => r.addEventListener('change', () => { settings.dlMode = r.value; save(); renderDl(); }));
+$('#clips').addEventListener('change', e => {
+  const box = e.target.closest('.pickbox'); if (!box) return;
+  const id = Number(box.closest('.clip').dataset.id);
+  box.checked ? state.sel.add(id) : state.sel.delete(id);
+  box.closest('.clip').classList.toggle('picked', box.checked);
+  box.closest('.clip').classList.toggle('unpicked', !box.checked);
+  renderDl();
+});
+
+const saveFile = (href, name) => { const a = document.createElement('a'); a.href = href; a.download = name; document.body.append(a); a.click(); a.remove(); };
+const mb = b => `${(b / 1048576).toFixed(b > 104857600 ? 0 : 1)} MB`;
+$('#dlGo').onclick = async () => {
+  const picked = state.clips.filter(c => state.sel.has(c.id));
+  if (!picked.length) return;
+  const single = settings.dlMode === 'single';
+  const project = exportData(picked);
+  const files = $('#dlFiles'), prog = $('#dlProg');
+  files.hidden = true; files.innerHTML = '';
+  if (!state.cfg.render) {
+    // the website can't make videos (it can't download the source footage): hand over the project instead
+    prog.hidden = false; $('#dlBar').style.width = '0';
+    $('#dlStep').innerHTML = state.cfg.uploads
+      ? 'This computer needs ffmpeg to make videos. Double-click <b>Setup Mac</b> (or run <code>brew install ffmpeg</code>), then restart the app.'
+      : 'Finished MP4s are made by the CompilationGPT app on your computer: double-click <b>Start CompilationGPT</b> and do this there. I saved the project file (clips.json) so nothing is lost.';
+    if (!state.cfg.uploads) {
+      const blob = new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob); saveFile(url, 'clips.json'); setTimeout(() => URL.revokeObjectURL(url), 3000);
+    }
+    return;
+  }
+  state.dl = { status: 'queued' }; renderDl();
+  prog.hidden = false; $('#dlBar').style.width = '2%'; $('#dlStep').textContent = 'Starting…';
+  try {
+    const { job } = await api('/api/render', { project, mode: single ? 'single' : 'separate', name: slugName(state.lastPrompt) });
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      const r = await fetch(`/api/render?job=${encodeURIComponent(job)}`, { headers: authHeaders() });
+      const j = await r.json().catch(() => ({}));
+      state.dl = j;
+      const pct = j.total ? Math.max(3, Math.round(100 * (j.done + (j.status === 'done' ? 0 : 0.5)) / (j.total + (single ? 0.3 : 0)))) : 3;
+      $('#dlBar').style.width = `${Math.min(100, j.status === 'done' ? 100 : pct)}%`;
+      $('#dlStep').textContent = j.status === 'queued' ? 'Waiting for the last download to finish…' : j.step || '';
+      if (j.status === 'error') throw new Error(j.error || 'The render stopped.');
+      if (j.status === 'done') break;
+    }
+    const list = state.dl.files || [];
+    $('#dlStep').textContent = `Done: ${list.length} file${list.length > 1 ? 's' : ''} saved to your Downloads.${list.length > 1 ? ' If your browser asks, allow multiple downloads.' : ''}`;
+    files.innerHTML = list.map(f => `<li><span>${esc(f.name)} <span class="muted">· ${mb(f.size)}</span></span><a href="${f.url}" download="${esc(f.name)}">Download again</a></li>`).join('');
+    files.hidden = !list.length;
+    for (const [k, f] of list.entries()) { setTimeout(() => saveFile(f.url, f.name), k * 700); }
+  } catch (e) {
+    $('#dlStep').textContent = `Couldn't make the videos: ${e.message}`;
+    toast(`Download failed: ${e.message}`, { err: true, ms: 9000 });
+    state.dl = { status: 'error' };
+  }
+  renderDl();
+};
+
 $('#dl').onclick = () => {
   const blob = new Blob([JSON.stringify(exportData(), null, 2)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'clips.json';
@@ -1187,7 +1287,7 @@ function updateButtons() {
   const cd = settings.mode === 'condense';
   go.textContent = state.busy ? (cd ? 'Condensing…' : 'Finding moments…') : cd ? 'Condense video' : state.clips.length ? 'Find moments again' : 'Find moments';
 }
-function renderAll() { renderSources(); renderClips(); renderTimelines(); renderSubsPanel(); renderPicsPanel(); renderLayoutPanel(); renderExport(); updateNow(); updateButtons(); applyVert(); placeBoxes(); }
+function renderAll() { renderSources(); renderClips(); renderDl(); renderTimelines(); renderSubsPanel(); renderPicsPanel(); renderLayoutPanel(); renderExport(); updateNow(); updateButtons(); applyVert(); placeBoxes(); }
 
 loadConfig();
 renderMode();

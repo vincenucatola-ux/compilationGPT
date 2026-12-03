@@ -62,7 +62,9 @@ The hosted website (Vercel) can't run Whisper or download from other sites. It s
 6. **Pictures (optional, off by default):** flip the switch in the Pictures panel, pick a style (cartoon, meme sticker, comic, realistic photo, vintage for history, 3D emoji) and hit **Suggest pictures**. AI finds the punchlines and key points that deserve a pop-up picture. For each one, **Make with AI** (Gemini's Nano Banana image models) or **Upload** your own. Pictures pop in with a white border, sit clear of the subtitles, and are saved inside `clips.json`, so the renderer needs nothing else. AI pictures never copy a real person's face. AI images may need billing turned on for your Gemini key; uploads always work.
 7. **Streamer layout (optional, off by default):** flip the switch in the Streamer layout panel and hit **Find facecam with AI**. The facecam goes on top and the gameplay underneath, in 9:16. **Adjust boxes** lets you drag and resize both crops on the player, and the vertical preview shows the stacked result live. Each source keeps its own boxes, and the render is 9:16 while this is on.
 8. **Play compilation:** previews the whole reel back to back with title cards (and subtitles, if on).
-9. **Export:** download `clips.json`, copy YouTube chapters, then render:
+9. **Download:** hit **Download** (or **Select clips**) above the clip list. Tick the clips you want, pick **Separate videos** (one MP4 per clip, ready to post) or **One video** (all picked clips back to back), and hit the download button. The app makes the finished MP4s with your subtitles, layout and pictures, and they land in your Downloads folder. This works in the local app (it needs ffmpeg; *Setup Mac* installs it). On the website the button saves the project file instead, because the website can't fetch the video to render it.
+
+**Advanced: render it yourself** with `clips.json` (under Export → Advanced):
 
 ```bash
 python3 render.py clips.json --map S1="~/Videos/stream.mp4"
@@ -70,7 +72,7 @@ python3 render.py clips.json --map S1="~/Videos/stream.mp4"
 
 Output in `./out/`: `compilation.mp4` plus `shorts/01_title.mp4 …`, in 9:16 vertical with a blurred background (or crop-to-fill), titles on screen and short fades. Flags: `--aspect 16:9|9:16|1:1`, `--fit blur|crop`, `--no-separate`, `--no-titles`, `--quality best`, `--out folder`. The streamer layout and pictures also follow the app; skip them with `--no-layout` or `--no-pics`. Subtitles follow what you set in the app; override with `--subs` / `--no-subs`, `--sub-style gaming|sports|doc|horror|irl`, `--sub-position lower|center|bottom`, `--sub-size s|m|l`. Subtitles are **synced to the voice** at render time: the renderer listens to each clip's audio, finds where speech starts and stops, and snaps every line onto it (tested to within about 0.01-0.1 s of the spoken words, including with background noise and music). When the audio has no clear pauses it keeps the AI timing rather than guess; `--no-sync` turns it off. Subtitles need an ffmpeg built with libass (the brew, winget and ffmpeg.org builds all have it). When subtitles are on, clip titles move to the top so they don't overlap.
 
-Uploaded files are found automatically if they sit next to `clips.json`. YouTube sources need `--map` to your local copy: your own uploads (download from YouTube Studio) or files the creator sent you. The renderer never downloads anything.
+Uploaded files are found automatically if they sit next to `clips.json`. Linked sources (YouTube, TikTok, Twitch...) are downloaded once into `media/` with yt-dlp if you have it; or point `--map` at your own copy. `--no-download` turns that off.
 
 ## Deploy (shareable link)
 

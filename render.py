@@ -114,7 +114,7 @@ def download_source(s):
     for f in os.listdir(MEDIA_DIR):
         if f.startswith("src-" + tag + ".") and not f.endswith(".part"):
             return os.path.join(MEDIA_DIR, f)
-    print(f'  Downloading {s["id"]} "{s.get("title", "")[:50]}" ...')
+    print(f'  Downloading {s["id"]} "{s.get("title", "")[:50]}" ...', flush=True)
     opts = {"format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
             "merge_output_format": "mp4", "outtmpl": os.path.join(MEDIA_DIR, "src-" + tag + ".%(ext)s"),
             "quiet": True, "no_warnings": True, "noplaylist": True}
@@ -490,6 +490,8 @@ def main():
     ap.add_argument("--fit", choices=["blur", "crop"], help="override the fit chosen in the app")
     ap.add_argument("--separate", dest="separate", action="store_true", default=None, help="also save each clip as its own video")
     ap.add_argument("--no-separate", dest="separate", action="store_false")
+    ap.add_argument("--no-compilation", action="store_true", help="only save each clip on its own (skip the joined video)")
+    ap.add_argument("--name", default="compilation", help="file name for the joined video (default: compilation)")
     ap.add_argument("--no-titles", action="store_true", help="don't put clip titles on screen")
     ap.add_argument("--quality", choices=["fast", "best"], default="fast")
     ap.add_argument("--subs", dest="subs", action="store_true", default=None, help="burn in subtitles (default: as set in the app)")
@@ -520,6 +522,8 @@ def main():
     aspect = "9:16" if layout_on else (args.aspect or opts.get("aspect", "16:9"))
     fit = args.fit or opts.get("fit", "blur")
     separate = opts.get("separate", True) if args.separate is None else args.separate
+    if args.no_compilation:
+        separate = True
     titles = opts.get("titles", True) and not args.no_titles
     W, H = SIZES[aspect]
     so = opts.get("subtitles") or {}
@@ -640,7 +644,7 @@ def main():
             cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",
                     "-c:v", "libx264", "-preset", preset, "-crf", crf, "-c:a", "aac", "-b:a", "160k", "-ac", "2",
                     "-movflags", "+faststart", out]
-            print(f"  [{i}/{len(clips)}] {c.get('title', '')[:60]}  ({dur:.0f}s){'  · ' + sync_note if sync_note else ''}")
+            print(f"  [{i}/{len(clips)}] {c.get('title', '')[:60]}  ({dur:.0f}s){'  · ' + sync_note if sync_note else ''}", flush=True)
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode != 0:
                 die(f"ffmpeg failed on clip {i}:\n{r.stderr[-1500:]}")
@@ -649,20 +653,23 @@ def main():
                 os.makedirs(os.path.join(args.out, "shorts"), exist_ok=True)
                 shutil.copyfile(out, os.path.join(args.out, "shorts", f"{i:02d}_{slug(c.get('title', ''))}.mp4"))
 
-        listfile = os.path.join(tmp, "list.txt")
-        with open(listfile, "w", encoding="utf-8") as lf:
-            for s in segs:
-                lf.write(f"file '{s}'\n")
-        final = os.path.join(args.out, "compilation.mp4")
-        r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
-                            "-i", listfile, "-c", "copy", "-movflags", "+faststart", final], capture_output=True, text=True)
-        if r.returncode != 0:
-            die(f"ffmpeg failed joining clips:\n{r.stderr[-1500:]}")
+        final = None
+        if not args.no_compilation:
+            print("  Joining the clips...", flush=True)
+            listfile = os.path.join(tmp, "list.txt")
+            with open(listfile, "w", encoding="utf-8") as lf:
+                for s in segs:
+                    lf.write(f"file '{s}'\n")
+            final = os.path.join(args.out, f"{slug(args.name, 60) or 'compilation'}.mp4")
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
+                                "-i", listfile, "-c", "copy", "-movflags", "+faststart", final], capture_output=True, text=True)
+            if r.returncode != 0:
+                die(f"ffmpeg failed joining clips:\n{r.stderr[-1500:]}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
     total = sum(float(c["end"]) - float(c["start"]) for c in clips)
-    print(f"\n  Done. {final}  ({int(total // 60)}:{int(total % 60):02d})")
+    print(f"\n  Done. {final or 'clips saved'}  ({int(total // 60)}:{int(total % 60):02d})")
     if separate:
         print(f"  Individual clips: {os.path.join(args.out, 'shorts')}")
     print()

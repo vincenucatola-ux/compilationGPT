@@ -103,6 +103,63 @@ FRAME = 0.02  # 20 ms loudness frames
 MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
 
 
+YT_FORMAT = "bv*[height<=1080][vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]/bv*[height<=1080][protocol=https]+ba[protocol=https]/b[height<=1080][protocol=https]/b[height<=1080]"
+
+
+def stream_source(s):
+    """Direct stream addresses for a linked video, so each clip fetches only its own seconds
+    instead of downloading the whole video. Returns {"v", "a", "headers"} or None."""
+    try:
+        import yt_dlp
+    except ImportError:
+        return None
+    opts = {"format": YT_FORMAT, "quiet": True, "no_warnings": True, "noplaylist": True}
+    if os.environ.get("YTDLP_COOKIES_BROWSER"):
+        opts["cookiesfrombrowser"] = (os.environ["YTDLP_COOKIES_BROWSER"],)
+    try:
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(s["url"], download=False)
+    except Exception as e:  # noqa: BLE001
+        print(f"  (couldn't stream {s['id']}: {str(e)[:160]}; downloading it instead)", flush=True)
+        return None
+    fmts = info.get("requested_formats") or [info]
+    v = next((f for f in fmts if f.get("vcodec") not in (None, "none")), None)
+    a = next((f for f in fmts if f.get("acodec") not in (None, "none") and f is not v), None)
+    if not v or not v.get("url") or str(v.get("protocol", "https")).startswith(("m3u8", "http_dash_segments")):
+        return None
+    hdr = {**(info.get("http_headers") or {}), **(v.get("http_headers") or {})}
+    return {"v": v["url"], "a": a["url"] if a else None, "headers": "".join(f"{k}: {val}\r\n" for k, val in hdr.items())}
+
+
+def fetch_piece(st, start, dur, out):
+    """Pull [start, start+dur] of a streamed source into a small local file (exact cut)."""
+    net = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+    if st["headers"]:
+        net += ["-headers", st["headers"]]
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *net, "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", st["v"]]
+    if st["a"]:
+        cmd += [*net, "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", st["a"], "-map", "0:v:0", "-map", "1:a:0"]
+    else:
+        cmd += ["-map", "0:v:0", "-map", "0:a:0?"]
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "14", "-c:a", "aac", "-b:a", "192k", out]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    return r.returncode == 0 and os.path.isfile(out) and os.path.getsize(out) > 1000
+
+
+def _src_tag(s):
+    return re.sub(r"[^\w-]+", "_", s.get("url", ""))[-60:]
+
+
+def cached_source(s):
+    if not os.path.isdir(MEDIA_DIR):
+        return None
+    tag = _src_tag(s)
+    for f in os.listdir(MEDIA_DIR):
+        if f.startswith("src-" + tag + ".") and f.endswith((".mp4", ".mkv", ".webm")) and ".part" not in f and not re.search(r"\.f\d+\.", f):
+            return os.path.join(MEDIA_DIR, f)
+    return None
+
+
 def download_source(s):
     """Download a linked source (any yt-dlp site) into ./media once and reuse it on later renders."""
     try:
@@ -110,12 +167,12 @@ def download_source(s):
     except ImportError:
         return None
     os.makedirs(MEDIA_DIR, exist_ok=True)
-    tag = re.sub(r"[^\w-]+", "_", s.get("url", ""))[-60:]
-    for f in os.listdir(MEDIA_DIR):
-        if f.startswith("src-" + tag + ".") and not f.endswith(".part"):
-            return os.path.join(MEDIA_DIR, f)
+    tag = _src_tag(s)
+    done = cached_source(s)
+    if done:
+        return done
     print(f'  Downloading {s["id"]} "{s.get("title", "")[:50]}" ...', flush=True)
-    opts = {"format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
+    opts = {"format": YT_FORMAT,
             "merge_output_format": "mp4", "outtmpl": os.path.join(MEDIA_DIR, "src-" + tag + ".%(ext)s"),
             "quiet": True, "no_warnings": True, "noplaylist": True}
     if os.environ.get("YTDLP_COOKIES_BROWSER"):
@@ -126,10 +183,7 @@ def download_source(s):
     except Exception as e:  # noqa: BLE001
         print(f"  (couldn't download it: {str(e)[:200]})")
         return None
-    for f in os.listdir(MEDIA_DIR):
-        if f.startswith("src-" + tag + ".") and not f.endswith(".part"):
-            return os.path.join(MEDIA_DIR, f)
-    return None
+    return cached_source(s)
 
 
 def speech_spans(src, start, dur):
@@ -637,6 +691,7 @@ def main():
     ap.add_argument("--map", action="append", default=[], metavar="ID=PATH", help="local video file for a source, e.g. S1=vod.mp4")
     ap.add_argument("--media-dir", default=None, help="folder to look in for uploaded files (default: next to clips.json)")
     ap.add_argument("--no-download", action="store_true", help="don't download linked sources with yt-dlp")
+    ap.add_argument("--full-download", action="store_true", help="download whole linked videos instead of fetching only the clips")
     ap.add_argument("--out", default="out", help="output folder (default: out)")
     ap.add_argument("--aspect", choices=SIZES.keys(), help="override the format chosen in the app")
     ap.add_argument("--fit", choices=["blur", "crop"], help="override the fit chosen in the app")
@@ -706,7 +761,8 @@ def main():
             die(f"--map needs ID=PATH, got: {m}")
         k, v = m.split("=", 1)
         mapping[k.strip()] = os.path.expanduser(v.strip().strip('"'))
-    paths, missing = {}, []
+    paths, missing, streams = {}, [], {}
+    sources_by_id = {s["id"]: s for s in data.get("sources", [])}
     for s in data.get("sources", []):
         p = mapping.get(s["id"])
         if not p and s.get("localPath") and os.path.isfile(s["localPath"]):
@@ -716,7 +772,16 @@ def main():
                 if os.path.isfile(os.path.join(d, s["fileName"])):
                     p = os.path.join(d, s["fileName"]); break
         if (not p or not os.path.isfile(p)) and s.get("url") and not args.no_download:
-            p = download_source(s)                    # YouTube / TikTok / Twitch / Instagram link: fetch it once
+            # YouTube / TikTok / Twitch / Instagram link: a finished download is reused; otherwise each clip
+            # fetches only its own seconds, and only if that fails is the whole video downloaded
+            done = cached_source(s)
+            if done:
+                p = done
+            elif not args.full_download and (st := stream_source(s)):
+                streams[s["id"]] = st
+                continue
+            else:
+                p = download_source(s)
         if not p or not os.path.isfile(p):
             hint = f' (YouTube: {s.get("url")})' if s.get("kind") == "youtube" else ""
             missing.append(f'{s["id"]} "{s.get("title", "")}"{hint}')
@@ -743,9 +808,23 @@ def main():
     print(f"\n  Rendering {len(clips)} clips at {W}x{H} ({aspect}, {'streamer layout' if layout_on else fit})" + (f", subtitles: {sub_style}" if subs else "") + "\n")
     try:
         for i, c in enumerate(clips, 1):
-            src = paths[c["sourceId"]]
             start, end = float(c["start"]), float(c["end"])
             dur = max(0.5, end - start)
+            sid = c["sourceId"]
+            if sid in streams and sid not in paths:
+                print(f"  Fetching clip {i} of {len(clips)}...", flush=True)
+                piece = os.path.join(tmp, f"piece_{i:03d}.mp4")
+                if fetch_piece(streams[sid], start, dur, piece):
+                    src, start = piece, 0.0
+                else:
+                    print("  (fetching just the clip didn't work; downloading the whole video once instead)", flush=True)
+                    full = download_source(sources_by_id[sid])
+                    if not full:
+                        die(f"Couldn't get the video for clip {i}.")
+                    paths[sid] = full
+                    src = full
+            else:
+                src = paths[sid]
             if src not in audio_cache:
                 audio_cache[src] = has_audio(src)
             title_file = None

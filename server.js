@@ -234,9 +234,11 @@ function startRender(req, res, b) {
     const p = spawn(PY, args, { cwd: dir });
     let err = '', buf = '';
     const onLine = line => {
+      let m2;
       const m = line.match(/\[(\d+)\/(\d+)\]\s*(.*?)\s{2}\(/);
       if (m) { job.done = +m[1] - 1; job.total = +m[2]; job.step = `Making clip ${m[1]} of ${m[2]}: ${m[3]}`; }
-      else if (/Downloading/.test(line)) job.step = 'Downloading the source video (first time only)…';
+      else if ((m2 = line.match(/Fetching clip (\d+) of (\d+)/))) { job.done = +m2[1] - 1; job.total = +m2[2]; job.step = `Grabbing clip ${m2[1]} of ${m2[2]} from the source…`; }
+      else if (/Downloading/.test(line)) job.step = 'Downloading the whole source video (this one couldn\'t be fetched clip by clip)…';
       else if (/Joining the clips/.test(line)) { job.done = job.total; job.step = 'Joining into one video…'; }
     };
     p.stdout.on('data', d => { buf += d; const parts = buf.split(/\r?\n/); buf = parts.pop(); parts.forEach(onLine); });

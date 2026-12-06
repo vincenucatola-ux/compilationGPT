@@ -99,6 +99,7 @@ const schema = {
           reason: { type: 'STRING' },
           category: { type: 'STRING' },
           score: { type: 'NUMBER' },
+          label: { type: 'STRING', description: '1 to 3 word funny caption naming the moment' },
         },
         required: ['start', 'end', 'title', 'reason', 'score'],
       },
@@ -124,6 +125,21 @@ function buildPrompt({ prompt, start, end, maxClips, minLen, maxLen, hasWindow, 
       'Only report what is actually said in the video.',
     ].filter(Boolean).join('\n');
   }
+  const LABEL = 'label: a 1 to 3 word funny caption that names the moment, the way ranking videos label each clip (e.g. "Belly flop", "Chair betrayal", "Zero rizz", "Bro tripped"). No emojis, no hashtags, no ending punctuation.';
+  if (mode === 'rank') {
+    return [
+      'You are editing a viral "Ranking the funniest ..." short: several quick clips counted down from least to most funny, each labelled with a 1 to 3 word caption.',
+      `CLIENT REQUEST: "${prompt}"`,
+      where,
+      `Find up to ${maxClips} of the FUNNIEST moments that match the request.`,
+      `Ranking shorts move fast: each clip runs ${minLen}-${maxLen} seconds. Start right before the setup, end right after the punchline or the reaction. Do not cut someone off mid-sentence.`,
+      'Report timestamps in H:MM:SS format.',
+      'score 1-10 is ONLY how funny it is to a general audience (10 = laugh-out-loud, the one everybody shares; 5 = a smirk). Spread the scores out so the clips can be ranked; avoid ties.',
+      'title: a short, punchy clip title. reason: one sentence on what happens and why it is funny. category: funny, fail, reaction, rage, wholesome or other.',
+      LABEL,
+      'Only report moments you actually saw or heard. If nothing is funny, return an empty list.',
+    ].join('\n');
+  }
   return [
     'You are a professional video editor building a compilation for a client.',
     `CLIENT REQUEST: "${prompt}"`,
@@ -133,6 +149,7 @@ function buildPrompt({ prompt, start, end, maxClips, minLen, maxLen, hasWindow, 
     'Report timestamps in H:MM:SS format.',
     'Score each clip 1-10 for how well it matches the request AND how strong it is as a standalone clip.',
     'title: a short, punchy clip title (like a viral clip caption). reason: one sentence on what happens. category: one word such as highlight, lowlight, funny, hype, fail, clutch, rage, wholesome, info, other.',
+    LABEL,
     'Only report moments you actually saw or heard. If nothing matches, return an empty list.',
   ].join('\n');
 }
@@ -183,9 +200,19 @@ function normalize(clips, { start, end, hasWindow, minLen, maxLen }) {
       reason: String(c.reason || '').slice(0, 400),
       category: String(c.category || 'other').toLowerCase().slice(0, 20),
       score: Math.max(1, Math.min(10, Number(c.score) || 5)),
+      label: shortLabel(c.label || c.title),
     });
   }
   return out;
+}
+
+// 1-3 word caption for ranking videos ("Belly flop"): from the AI's label, or the title's first words
+export function shortLabel(text) {
+  const words = String(text || '').replace(/[#*_"“”]/g, '').split(/\s+/).filter(Boolean).slice(0, 3).map(x => x.replace(/[.!?,;:]+$/g, ''));
+  while (words.length > 1 && /^(of|the|a|an|and|to|in|on|for|with|at|by|from|my|his|her|their)$/i.test(words[words.length - 1])) words.pop();
+  let out = words.join(' ');
+  while (out.length > 22 && words.length > 1) { words.pop(); out = words.join(' '); }
+  return out.slice(0, 22);
 }
 
 // ---------- subtitles: transcribe one clip into short caption lines ----------
@@ -566,6 +593,7 @@ export function demoWindow({ prompt, start = 0, end = 600, maxClips = 6, minLen 
       reason: 'Demo mode sample. Add a Gemini API key to get real moments.',
       category: cats[Math.floor(rand() * cats.length)],
       score: Math.round((5 + rand() * 5) * 10) / 10,
+      label: ['Instant regret', 'Zero chill', 'Bro tripped', 'Chair betrayal', 'Pure panic', 'Not the face', 'Caught lacking', 'Plot twist'][Math.floor(rand() * 8)],
       demo: true,
     });
   }

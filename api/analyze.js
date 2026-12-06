@@ -26,7 +26,7 @@ export default async function handler(req, res) {
     maxLen: Math.max(4, Math.min(300, Number(b.maxLen) || 45)),
     detail: b.detail === 'high' ? 'high' : 'standard',
     model: typeof b.model === 'string' && /^[\w.\-]+$/.test(b.model) ? b.model : undefined,
-    mode: b.mode === 'condense' ? 'condense' : 'moments',
+    mode: b.mode === 'condense' ? 'condense' : b.mode === 'rank' ? 'rank' : 'moments',
     budget: Math.max(10, Math.min(3600, Number(b.budget) || 60)),
   };
 

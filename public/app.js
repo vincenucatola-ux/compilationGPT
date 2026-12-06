@@ -20,7 +20,7 @@ const parseTime = v => {
 
 // ---------- persistent settings (this browser only) ----------
 const DEFAULTS = { maxClips: 10, minLen: 8, maxLen: 40, detail: 'standard', order: 'chrono', titles: true, apiKey: '', model: '', aspect: '9:16', fit: 'blur', separate: true, burnTitles: true,
-  subsOn: false, subEngine: 'auto', dlMode: 'separate', subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
+  subsOn: false, subEngine: 'auto', dlMode: 'separate', rankTitle: '', rankN: 6, rankLen: 'short', rankOrder: 'countdown', subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
   mode: 'moments', target: 180, picsOn: false, picStyle: 'cartoon', picMax: 3, layoutOn: false, faceShare: 0.35, vertPreview: true };
 
 // Subtitle looks. Keep in sync with STYLES in render.py and .cs-* in style.css.
@@ -39,7 +39,7 @@ const save = () => { try { localStorage.setItem('cgpt.settings', JSON.stringify(
 
 const state = { cfg: {}, sources: [], clips: [], prev: null, lastPrompt: '', busy: false, subBusy: false, queue: [], qi: -1, cur: null, openCaps: new Set(), openPics: new Set(), picBusy: false, editBoxes: false, layoutSrcId: null, selecting: false, sel: new Set(), dl: null };
 // handle for debugging and automated tests (functions are hoisted; settings via getter since it's reassigned)
-window.cgpt = { state, get settings() { return settings; }, renderAll: (...a) => renderAll(...a), playSingle: (...a) => playSingle(...a) };
+window.cgpt = { state, get settings() { return settings; }, renderAll: (...a) => renderAll(...a), playSingle: (...a) => playSingle(...a), renumber: () => renumber() };
 let nextSrc = 1, nextClip = 1, nextPic = 1, picTarget = null;
 
 // ---------- toast ----------
@@ -195,7 +195,14 @@ async function importProject(p) {
   state.clips = p.clips.filter(c => map[c.sourceId]).map(c => ({
     id: nextClip++, sourceId: map[c.sourceId], start: +c.start, end: +c.end, title: c.title || 'Clip', reason: c.reason || '', category: c.category || 'funny', score: c.score ?? 5, on: true,
     captions: c.captions || [], pics: (c.pics || []).map(x => ({ at: x.at, dur: x.dur, idea: x.idea || '', img: x.data })),
+    ...(c.rank ? { rank: Number(c.rank), label: c.label || shortLabel(c.title) } : {}),
   }));
+  const rk = p.render?.ranking;
+  state.ranking = !!rk?.enabled;
+  if (state.ranking) {
+    state.clips.sort((a, b) => (a.rank || 99) - (b.rank || 99));
+    Object.assign(settings, { rankTitle: rk.title || '', rankOrder: rk.order === 'top' ? 'top' : 'countdown', rankN: state.clips.length, mode: 'rank' });
+  }
   state.selecting = false;
   state.lastPrompt = p.prompt || '';
   const r = p.render || {};
@@ -204,7 +211,7 @@ async function importProject(p) {
     subsOn: !!r.subtitles?.enabled, subStyle: r.subtitles?.style || settings.subStyle, subPos: r.subtitles?.position || settings.subPos, subSize: r.subtitles?.size || settings.subSize,
     layoutOn: !!r.layout?.enabled, faceShare: Number(r.layout?.faceShare || settings.faceShare), picsOn: state.clips.some(c => c.pics.length) || settings.picsOn,
   });
-  save(); syncInputs(); updateMode();
+  save(); syncInputs(); updateMode(); renderMode();
   renderAll(); refreshSub();
   toast(`Opened ${state.clips.length} clip${state.clips.length === 1 ? '' : 's'}.${later.length ? ' Downloading the linked videos again…' : ''}`);
   for (const src of later) downloadInto(src);
@@ -386,7 +393,13 @@ const CONDENSE_PRESETS = [
   ['Key arguments', 'Keep each main argument and its single strongest supporting line.'],
   ['Emotional peaks', 'Keep the most emotional and inspiring moments, in order.'],
 ];
-const presetList = () => (settings.mode === 'condense' ? CONDENSE_PRESETS : PRESETS);
+const RANK_PRESETS = [
+  ['Funniest moments', 'The funniest moments: big laughs, absurd situations, perfect comedic timing.'],
+  ['Biggest fails', 'The biggest fails: falls, wipeouts and plans going horribly wrong.'],
+  ['Best reactions', 'The funniest reactions: shock, laughing fits, disbelief.'],
+  ['Most unhinged', 'The most unhinged, chaotic moments that make no sense out of context.'],
+];
+const presetList = () => (settings.mode === 'condense' ? CONDENSE_PRESETS : settings.mode === 'rank' ? RANK_PRESETS : PRESETS);
 function renderPresets() { $('#presets').innerHTML = presetList().map((p, i) => `<button type="button" data-i="${i}">${esc(p[0])}</button>`).join(''); }
 $('#presets').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -397,11 +410,12 @@ $('#presets').addEventListener('click', e => {
 
 // ---------- mode: find moments, or condense a long video ----------
 function renderMode() {
-  const c = settings.mode === 'condense';
+  const c = settings.mode === 'condense', rk = settings.mode === 'rank';
   document.querySelectorAll('.modes button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === settings.mode)));
-  $('#momentOpts').hidden = c; $('#orderWrap').hidden = c; $('#targetWrap').hidden = !c;
+  $('#momentOpts').hidden = c || rk; $('#orderWrap').hidden = c || rk; $('#targetWrap').hidden = !c; $('#rankOpts').hidden = !rk;
   $('#prompt').placeholder = c
     ? 'Optional: what to keep. e.g. His most famous lines and the story about the stolen bike.'
+    : rk ? 'e.g. Funniest fails. I\'ll rank them by how funny they are and label each one.'
     : 'e.g. Every catch and every drop by #12. Label which are highlights and which are lowlights.';
   renderPresets(); updateButtons();
 }
@@ -431,7 +445,7 @@ const bind = (id, key, num) => {
 };
 bind('maxClips', 'maxClips', 1); bind('minLen', 'minLen', 1); bind('maxLen', 'maxLen', 1);
 bind('detail', 'detail'); bind('order', 'order'); bind('titles', 'titles'); bind('apiKey', 'apiKey'); bind('model', 'model'); bind('accessCode', 'accessCode');
-bind('subEngine', 'subEngine'); bind('aspect', 'aspect'); bind('fit', 'fit'); bind('separate', 'separate'); bind('burnTitles', 'burnTitles');
+bind('subEngine', 'subEngine'); bind('rankTitle', 'rankTitle'); bind('rankN', 'rankN', 1); bind('rankLen', 'rankLen'); bind('rankOrder', 'rankOrder'); bind('aspect', 'aspect'); bind('fit', 'fit'); bind('separate', 'separate'); bind('burnTitles', 'burnTitles');
 $('#order').addEventListener('change', () => { if (state.clips.length) { orderClips(); renderAll(); } });
 $('#openSettings').onclick = () => $('#settings').showModal();
 
@@ -459,7 +473,7 @@ async function findMoments() {
   const condense = settings.mode === 'condense';
   if (!prompt && !condense) { $('#prompt').focus(); return toast('Say what you want, for example "funniest moments".', { err: true }); }
   if (prompt.includes('#__')) return toast('Fill in the player\'s number and team in the request.', { err: true });
-  if (!condense && settings.minLen >= settings.maxLen) return toast('Min seconds must be less than max seconds.', { err: true });
+  if (!condense && settings.mode !== 'rank' && settings.minLen >= settings.maxLen) return toast('Min seconds must be less than max seconds.', { err: true });
 
   const scannable = ready.filter(s => s.kind === 'youtube' || s.fileUri);
   if (!scannable.length) return toast('Finding moments needs Gemini, and none of this footage reached Gemini. You can still add clips by hand and use Whisper subtitles.', { err: true, ms: 9000 });
@@ -469,7 +483,9 @@ async function findMoments() {
   const totalLen = known ? tasks.reduce((a, t) => a + (t.end - t.start), 0) : 0;
   tasks.forEach(t => { t.budget = known && totalLen ? settings.target * (t.end - t.start) / totalLen : settings.target / tasks.length; });
   if (condense && known && totalLen && settings.target >= totalLen * 0.9) return toast(`The video is only ${fmt(totalLen, true)} long. Pick a shorter target length.`, { err: true });
-  const want = Math.max(1, Math.min(40, settings.maxClips || 10));
+  const rank = settings.mode === 'rank';
+  const RANK_LEN = { short: [3, 8], mid: [4, 12], long: [6, 20] }[settings.rankLen] || [3, 8];
+  const want = rank ? Math.max(3, Math.min(10, settings.rankN || 6)) : Math.max(1, Math.min(40, settings.maxClips || 10));
   const per = tasks.length === 1 ? Math.min(20, want + 3) : Math.min(12, Math.max(3, Math.ceil((want * 1.6) / tasks.length)));
 
   state.busy = true; updateButtons();
@@ -482,9 +498,10 @@ async function findMoments() {
         method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({
           source: t.src.kind === 'youtube' ? { kind: 'youtube', url: t.src.url } : { kind: 'file', fileUri: t.src.fileUri, mimeType: t.src.mimeType },
-          prompt, start: t.start, end: t.end, maxClips: condense ? 20 : per, minLen: settings.minLen, maxLen: settings.maxLen,
+          prompt, start: t.start, end: t.end, maxClips: condense ? 20 : per,
+          minLen: rank ? RANK_LEN[0] : settings.minLen, maxLen: rank ? RANK_LEN[1] : settings.maxLen,
           detail: settings.detail, model: settings.model || undefined,
-          mode: condense ? 'condense' : 'moments', budget: Math.round(t.budget),
+          mode: condense ? 'condense' : rank ? 'rank' : 'moments', budget: Math.round(t.budget),
         }),
       });
       const data = await r.json().catch(() => ({}));
@@ -517,7 +534,8 @@ async function findMoments() {
   state.clips = kept.slice(0, want).map(c => ({ ...c, id: nextClip++, on: true }));
   state.selecting = false;
   state.lastPrompt = prompt;
-  orderClips();
+  if (rank) { state.clips.forEach(c => { c.label = c.label || shortLabel(c.title); }); state.ranking = true; renumber(); }
+  else { state.ranking = false; orderClips(); }
   setProg(1, `Found ${state.clips.length} clips${demo ? ' (demo samples)' : ''}${errors.length ? ` · ${errors.length} section${errors.length > 1 ? 's' : ''} failed` : ''}.`);
   if (errors.length) toast(`Some sections failed: ${errors[0]}`, { err: true, ms: 8000 });
   else if (demo) toast('Demo mode: these are sample timestamps. Add a Gemini key in Settings for real analysis.', { ms: 7000 });
@@ -538,7 +556,7 @@ function finishCondense(found, prompt, errors, demo) {
   }
   state.prev = state.clips.length ? state.clips : null;
   state.clips = segs.map(c => ({ ...c, id: nextClip++, on: true }));
-  state.selecting = false;
+  state.selecting = false; state.ranking = false;
   state.lastPrompt = prompt || 'Condensed cut';
   // a condensed cut plays as one continuous video: no title cards between segments
   settings.titles = false; settings.burnTitles = false; save();
@@ -549,6 +567,27 @@ function finishCondense(found, prompt, errors, demo) {
   renderAll();
 }
 function setProg(f, text) { $('#progBar').style.width = `${Math.round(f * 100)}%`; $('#progText').textContent = text; }
+
+// ---------- ranking: list order = rank (1 = funniest, top of the list) ----------
+const FILLER = /^(of|the|a|an|and|to|in|on|for|with|at|by|from|my|his|her|their)$/i;
+// 1-3 word label: no punctuation at the end, never ending on a filler word ("Chair betrayal", not "Chair betrayal of")
+const shortLabel = t => {
+  const w = String(t || '').replace(/[#*_"“”]/g, '').split(/\s+/).filter(Boolean).slice(0, 3).map(x => x.replace(/[.!?,;:]+$/g, ''));
+  while (w.length > 1 && FILLER.test(w[w.length - 1])) w.pop();
+  return w.join(' ').slice(0, 22);
+};
+// "The biggest fails: falls, wipeouts..." -> "the biggest fails"
+const promptTopic = t => String(t || '').split(/[:.,;!?\n(]/)[0].split(/\s+/).filter(Boolean).slice(0, 5).join(' ');
+function renumber() {
+  // first time: best score first; afterwards the list order you set is the ranking
+  if (!state.clips.some(c => c.rank)) state.clips.sort((a, b) => b.score - a.score);
+  let r = 0;
+  state.clips.forEach(c => { c.rank = c.on ? ++r : null; });
+}
+const rankedOn = () => state.clips.filter(c => c.on && c.rank).sort((a, b) => a.rank - b.rank);
+// play / export order: countdown plays #N first and #1 last
+const rankPlayOrder = () => { const r = rankedOn(); return settings.rankOrder === 'top' ? r : r.slice().reverse(); };
+const rankTitle = () => settings.rankTitle.trim() || `Ranking the ${promptTopic(state.lastPrompt).toLowerCase().replace(/^the /, '') || 'funniest moments'}`;
 
 function orderClips() {
   const c = state.clips, idx = id => state.sources.findIndex(s => s.id === id);
@@ -566,9 +605,10 @@ function renderClips() {
     <li class="clip${c.on || state.selecting ? '' : ' off'}${state.cur?.clip === c ? ' cur' : ''}${state.selecting ? (state.sel.has(c.id) ? ' picked' : ' unpicked') : ''}" data-id="${c.id}">
       ${state.selecting
         ? `<label class="pick" title="Save this clip"><input type="checkbox" class="pickbox" ${state.sel.has(c.id) ? 'checked' : ''} aria-label="Save clip ${i + 1}: ${esc(c.title)}"></label>`
-        : `<div class="num">${i + 1}</div>`}
+        : state.ranking && c.on ? `<div class="rk g${c.rank}" title="Rank">#${c.rank}</div>` : `<div class="num">${i + 1}</div>`}
       <div>
         <input class="ttl" value="${esc(c.title)}" aria-label="Clip title">
+        ${state.ranking ? `<div class="lblrow"><input class="lbl" value="${esc(c.label || '')}" maxlength="22" aria-label="Ranking label (1 to 3 words)" placeholder="1–3 word label"><small>label on the ranking</small></div>` : ''}
         <p class="why">${esc(c.reason)}</p>
         <div class="line">
           <span class="tag">${esc(c.sourceId)}</span>
@@ -679,13 +719,15 @@ $('#clips').addEventListener('click', e => {
   if (a === 'up' && i > 0) [state.clips[i - 1], state.clips[i]] = [state.clips[i], state.clips[i - 1]];
   if (a === 'down' && i < state.clips.length - 1) [state.clips[i + 1], state.clips[i]] = [state.clips[i], state.clips[i + 1]];
   if (a === 'toggle') c.on = !c.on;
-  if (a === 'del') { state.prev = state.clips.slice(); state.clips.splice(i, 1); toast('Clip deleted.', { action: { label: 'Undo', fn: () => { state.clips = state.prev; state.prev = null; renderAll(); } } }); }
+  if (a === 'del') { state.prev = state.clips.slice(); state.clips.splice(i, 1); toast('Clip deleted.', { action: { label: 'Undo', fn: () => { state.clips = state.prev; state.prev = null; if (state.ranking) renumber(); renderAll(); } } }); }
+  if (state.ranking) renumber();   // list order is the ranking: moving a clip up ranks it higher
   renderAll();
 });
 $('#clips').addEventListener('change', e => {
   const li = e.target.closest('.clip'); if (!li || e.target.classList.contains('pickbox')) return;
   const c = state.clips.find(x => x.id === Number(li.dataset.id));
   if (e.target.classList.contains('ttl')) { c.title = e.target.value.trim() || c.title; return renderExport(); }
+  if (e.target.classList.contains('lbl')) { c.label = shortLabel(e.target.value) || c.label; e.target.value = c.label; rankKey = ''; return; }
   const pe = e.target.closest('.pe');
   if (pe) { // picture edit
     const p = c.pics[Number(pe.dataset.i)];
@@ -781,13 +823,14 @@ async function playRange(src, start, end, clip) {
     const go = () => { vid.currentTime = start; vid.play().catch(() => {}); };
     vid.readyState >= 1 ? go() : (vid.onloadedmetadata = go);
   }
-  if (clip && settings.titles) showCap(clip.title);
+  if (clip && settings.titles && !(state.ranking && state.qi >= 0)) showCap(clip.title);
   clearInterval(tick);
   tick = setInterval(() => {
     const p = currentPos(); if (!p) return;
     moveHead(p);
     updateSub(p);
     updatePic(p);
+    updateRankOv();
     syncMirror(p);
     const cur = state.cur;
     if (!cur || guard !== endedGuard) return;
@@ -810,6 +853,20 @@ function moveHead(p) {
     h.style.display = 'block'; h.style.left = `${Math.min(100, (p.t / Number(tr.dataset.len)) * 100)}%`;
   });
 }
+// the on-screen ranking list while the whole ranking plays: title, 1..N, labels revealed as they play
+let rankKey = '';
+function updateRankOv() {
+  const ov = $('#rankOv');
+  const on = state.ranking && state.qi >= 0 && state.cur?.clip?.rank;
+  if (!on) { if (!ov.hidden) { ov.hidden = true; rankKey = ''; } return; }
+  const shown = new Set(state.queue.slice(0, state.qi + 1).map(c => c.id));
+  const list = rankedOn();
+  const key = `${state.qi}|${list.map(c => c.id + c.label).join(',')}|${rankTitle()}`;
+  if (key === rankKey) return;
+  rankKey = key;
+  ov.innerHTML = `<h3>${esc(rankTitle())}</h3><ol>${list.map(c => `<li class="r${c.rank}${c === state.cur.clip ? ' now' : ''}"><b>${c.rank}.</b> <span>${shown.has(c.id) ? esc(c.label || '') : ''}</span></li>`).join('')}</ol>`;
+  ov.hidden = false;
+}
 function showCap(text) {
   const cap = $('#cap'); cap.hidden = true; void cap.offsetWidth; cap.textContent = text; cap.hidden = false;
   clearTimeout(capTimer); capTimer = setTimeout(() => (cap.hidden = true), 2600);
@@ -829,13 +886,13 @@ function playQueued() { const c = state.queue[state.qi]; playRange(srcOf(c), c.s
 const srcOf = c => state.sources.find(s => s.id === c.sourceId);
 
 $('#playAll').onclick = () => {
-  state.queue = state.clips.filter(c => c.on && srcOf(c));
+  state.queue = (state.ranking ? rankPlayOrder() : state.clips.filter(c => c.on)).filter(c => srcOf(c));
   if (!state.queue.length) return toast('Turn at least one clip on.', { err: true });
   state.qi = 0; playQueued();
 };
 $('#next').onclick = () => { if (state.qi >= 0 && state.qi < state.queue.length - 1) { state.qi++; playQueued(); } };
 $('#prev').onclick = () => { if (state.qi > 0) { state.qi--; playQueued(); } };
-$('#stop').onclick = () => { endedGuard++; pauseAll(); state.queue = []; state.qi = -1; state.cur = null; $('#cap').hidden = true; $('#sub').hidden = true; $('#pic').hidden = true; subKey = ''; picKey = ''; renderAll(); };
+$('#stop').onclick = () => { endedGuard++; pauseAll(); state.queue = []; state.qi = -1; state.cur = null; $('#cap').hidden = true; $('#rankOv').hidden = true; rankKey = ''; $('#sub').hidden = true; $('#pic').hidden = true; subKey = ''; picKey = ''; renderAll(); };
 vid.addEventListener('ended', () => { if (state.cur?.src.kind === 'file' && state.cur.armed) clipEnded(); });
 
 function updateNow() {
@@ -1241,16 +1298,24 @@ vid.addEventListener('loadedmetadata', () => { applyVert(); placeBoxes(); });
 
 // ---------- export ----------
 function exportData(list) {
-  const on = list || state.clips.filter(c => c.on);
+  let on = list || state.clips.filter(c => c.on);
+  let ranking = null;
+  if (state.ranking) {
+    // ranks among the clips being exported (1 = funniest), in the order they play
+    const ranked = on.filter(c => c.rank).sort((a, b) => a.rank - b.rank).map((c, k) => ({ ...c, rank: k + 1 }));
+    on = settings.rankOrder === 'top' ? ranked : ranked.slice().reverse();
+    ranking = { enabled: true, title: rankTitle(), count: ranked.length, order: settings.rankOrder };
+  }
   return {
     app: 'CompilationGPT', version: 1, created: new Date().toISOString(), prompt: state.lastPrompt,
     render: {
       aspect: settings.layoutOn ? '9:16' : settings.aspect, fit: settings.fit, separate: settings.separate, titles: settings.burnTitles,
       subtitles: { enabled: !!settings.subsOn && on.some(c => c.captions?.length), style: settings.subStyle, position: settings.subPos, size: settings.subSize },
       layout: { enabled: !!settings.layoutOn, faceShare: Number(settings.faceShare) || 0.35 },
+      ...(ranking ? { ranking } : {}),
     },
     sources: state.sources.filter(s => on.some(c => c.sourceId === s.id)).map(s => ({ id: s.id, kind: s.kind, title: s.title, url: s.url || null, fileName: s.fileName || null, localPath: s.localPath || null, duration: s.duration ? Math.round(s.duration) : null, layout: s.layout?.face ? { face: s.layout.face, game: s.layout.game || { x: 0, y: 0, w: 1, h: 1 } } : null })),
-    clips: on.map((c, i) => ({ n: i + 1, sourceId: c.sourceId, start: c.start, end: c.end, title: c.title, reason: c.reason, category: c.category, score: c.score, captions: c.captions || [], pics: settings.picsOn ? (c.pics || []).filter(p => p.img).map(p => ({ at: p.at, dur: p.dur, idea: p.idea, data: p.img })) : [] })),
+    clips: on.map((c, i) => ({ n: i + 1, sourceId: c.sourceId, start: c.start, end: c.end, title: c.title, reason: c.reason, category: c.category, score: c.score, ...(ranking ? { rank: c.rank, label: c.label || shortLabel(c.title) } : {}), captions: c.captions || [], pics: settings.picsOn ? (c.pics || []).filter(p => p.img).map(p => ({ at: p.at, dur: p.dur, idea: p.idea, data: p.img })) : [] })),
   };
 }
 function chapters() {
@@ -1296,14 +1361,15 @@ function renderDl() {
   $('#selectBtn').textContent = state.selecting ? 'Done selecting' : 'Select clips';
   if (!state.selecting) return;
   state.sel = new Set([...state.sel].filter(id => state.clips.some(c => c.id === id)));
-  const n = state.sel.size, single = settings.dlMode === 'single';
+  const n = state.sel.size, single = settings.dlMode === 'single' || state.ranking;
+  $('.dl-mode').hidden = !!state.ranking;
   $$('input[name=dlMode]').forEach(r => { r.checked = r.value === (single ? 'single' : 'separate'); });
   const picked = state.clips.filter(c => state.sel.has(c.id));
   const secs = picked.reduce((a, c) => a + (c.end - c.start), 0);
   $('#selCount').textContent = `${n} of ${state.clips.length} selected${n ? ` · ${fmt(secs, true)}` : ''}`;
   const busy = state.dl && ['queued', 'rendering'].includes(state.dl.status);
   $('#dlGo').disabled = !n || busy;
-  $('#dlGo').textContent = busy ? 'Making your videos…' : !n ? 'Pick clips to download' : single ? `Download as 1 video (${n} clip${n > 1 ? 's' : ''})` : `Download ${n} video${n > 1 ? 's' : ''}`;
+  $('#dlGo').textContent = busy ? 'Making your videos…' : !n ? 'Pick clips to download' : state.ranking ? `Download the ranking (top ${n})` : single ? `Download as 1 video (${n} clip${n > 1 ? 's' : ''})` : `Download ${n} video${n > 1 ? 's' : ''}`;
   $('#dlNote').textContent = state.cfg.render ? '' : state.cfg.uploads ? 'Needs ffmpeg on this computer.' : 'Opens the CompilationGPT app on your computer to make the videos (keep it running).';
 }
 $('#selectBtn').onclick = () => state.selecting ? closeSelect() : openSelect(false);
@@ -1327,7 +1393,7 @@ const mb = b => `${(b / 1048576).toFixed(b > 104857600 ? 0 : 1)} MB`;
 $('#dlGo').onclick = async () => {
   const picked = state.clips.filter(c => state.sel.has(c.id));
   if (!picked.length) return;
-  const single = settings.dlMode === 'single';
+  const single = settings.dlMode === 'single' || state.ranking;
   const project = exportData(picked);
   const files = $('#dlFiles'), prog = $('#dlProg');
   files.hidden = true; files.innerHTML = '';
@@ -1346,7 +1412,7 @@ $('#dlGo').onclick = async () => {
   state.dl = { status: 'queued' }; renderDl();
   prog.hidden = false; $('#dlBar').style.width = '2%'; $('#dlStep').textContent = 'Starting…';
   try {
-    const { job } = await api('/api/render', { project, mode: single ? 'single' : 'separate', name: slugName(state.lastPrompt) });
+    const { job } = await api('/api/render', { project, mode: single ? 'single' : 'separate', name: slugName(state.ranking ? rankTitle() : state.lastPrompt) });
     for (;;) {
       await new Promise(r => setTimeout(r, 1000));
       const r = await fetch(`/api/render?job=${encodeURIComponent(job)}`, { headers: authHeaders() });
@@ -1392,7 +1458,8 @@ function updateButtons() {
   const go = $('#go');
   go.disabled = state.busy;
   const cd = settings.mode === 'condense';
-  go.textContent = state.busy ? (cd ? 'Condensing…' : 'Finding moments…') : cd ? 'Condense video' : state.clips.length ? 'Find moments again' : 'Find moments';
+  const rkm = settings.mode === 'rank';
+  go.textContent = state.busy ? (cd ? 'Condensing…' : rkm ? 'Ranking…' : 'Finding moments…') : cd ? 'Condense video' : rkm ? (state.clips.length ? 'Rank again' : 'Find & rank the funniest') : state.clips.length ? 'Find moments again' : 'Find moments';
 }
 function renderAll() { renderSources(); renderClips(); renderDl(); renderTimelines(); renderSubsPanel(); renderPicsPanel(); renderLayoutPanel(); renderExport(); updateNow(); updateButtons(); applyVert(); placeBoxes(); }
 

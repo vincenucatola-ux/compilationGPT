@@ -179,8 +179,8 @@ label input,label select{margin-top:4px;color:var(--ink)}
 
 
 /* ---------- mode switch ---------- */
-.modes{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:#111316;border:1px solid var(--line);border-radius:10px;margin-bottom:10px}
-.modes button{min-height:36px;border:0;background:transparent;color:var(--muted);font-size:13.5px;padding:6px 8px}
+.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;background:#111316;border:1px solid var(--line);border-radius:10px;margin-bottom:10px}
+.modes button{min-height:36px;border:0;background:transparent;color:var(--muted);font-size:13px;padding:6px 4px;white-space:nowrap}
 .modes button[aria-checked=true]{background:var(--panel2);color:var(--ink);box-shadow:0 0 0 1px #3b4048}
 
 /* ---------- stage: normal 16:9, or the 9:16 streamer stack ---------- */
@@ -277,3 +277,17 @@ details.adv{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 details.adv summary{cursor:pointer;color:var(--muted);font-size:13px}
 @media (max-width:560px){.dl-mode{grid-template-columns:1fr}}
 .openproj{margin-top:10px;width:100%}
+
+/* ranking mode */
+.rankopts{display:grid;gap:10px;margin:10px 0 4px}
+.clip .rk{font:800 20px Sora,sans-serif;color:var(--accent);text-align:center;padding-top:6px;min-width:34px}
+.clip .rk.g1{color:#ffd34d}.clip .rk.g2{color:#d7dde6}.clip .rk.g3{color:#e39b5b}
+.clip .lbl{font-weight:700;width:12em;max-width:100%;margin-top:6px}
+.clip .lblrow{display:flex;align-items:center;gap:8px;margin-top:6px}
+.clip .lblrow small{color:var(--muted)}
+.rankov{position:absolute;left:0;top:0;right:0;bottom:0;pointer-events:none;padding:4% 5%;font-family:"Archivo Black",Sora,sans-serif;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000,2px 2px 0 #000;z-index:3}
+.rankov h3{margin:0 0 8px;text-align:center;font:400 clamp(20px,3.6vw,40px)/1.1 "Luckiest Guy","Archivo Black",sans-serif;letter-spacing:.5px}
+.rankov ol{list-style:none;margin:0;padding:0;display:grid;gap:4px;font-size:clamp(16px,2.8vw,32px)}
+.rankov li b{display:inline-block;min-width:1.6em}
+.rankov li.r1 b{color:#ffd34d}.rankov li.r2 b{color:#d7dde6}.rankov li.r3 b{color:#e39b5b}
+.rankov li.now span{color:#ffe14d;animation:capin .35s ease}

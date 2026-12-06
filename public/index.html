@@ -41,7 +41,8 @@
       <h2><span class="n">2</span>What do you want?</h2>
       <div class="modes" role="radiogroup" aria-label="What to make">
         <button type="button" role="radio" data-mode="moments">Find moments</button>
-        <button type="button" role="radio" data-mode="condense">Condense a long video</button>
+        <button type="button" role="radio" data-mode="condense" title="Condense a long video">Condense</button>
+        <button type="button" role="radio" data-mode="rank">Rank funniest</button>
       </div>
       <textarea id="prompt" rows="3" placeholder="e.g. Every catch and every drop by #12. Label which are highlights and which are lowlights."></textarea>
       <div id="presets" class="chips" aria-label="Prompt ideas"></div>
@@ -49,6 +50,14 @@
         <label>Clips<input id="maxClips" type="number" min="1" max="40" inputmode="numeric"></label>
         <label>Min sec<input id="minLen" type="number" min="2" max="120" inputmode="numeric"></label>
         <label>Max sec<input id="maxLen" type="number" min="4" max="300" inputmode="numeric"></label>
+      </div>
+      <div id="rankOpts" class="rankopts" hidden>
+        <label>Ranking title<input id="rankTitle" type="text" maxlength="60" placeholder="Ranking the funniest moments"></label>
+        <div class="grid3">
+          <label>How many<select id="rankN"><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>10</option></select></label>
+          <label>Clip sec<select id="rankLen"><option value="short">3–8</option><option value="mid">4–12</option><option value="long">6–20</option></select></label>
+          <label>Reveal<select id="rankOrder"><option value="countdown">Last → #1</option><option value="top">#1 first</option></select></label>
+        </div>
       </div>
       <div class="grid2">
         <label>Detail
@@ -87,6 +96,7 @@
           <div class="bx game" data-k="game"><span>Gameplay</span><i class="rz" aria-hidden="true"></i></div>
         </div>
         <div id="cap" class="cap" hidden></div>
+        <div id="rankOv" class="rankov" hidden></div>
         <div id="sub" class="sub" hidden></div>
         <div id="empty" class="empty">
           <svg viewBox="0 0 520 220" role="img" aria-label="Clips pulled from long videos into one reel">

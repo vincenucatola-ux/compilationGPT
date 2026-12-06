@@ -580,6 +580,75 @@ def title_png(path, title_text, font_file, W, aspect):
     return img.size
 
 
+# ---------------- ranking videos ("Ranking the funniest ...": #N down to #1 with a labelled list) ----------------
+RANK_COLORS = {1: (255, 211, 77, 255), 2: (215, 221, 230, 255), 3: (227, 155, 91, 255)}
+
+
+def _font(name, size):
+    from PIL import ImageFont
+    f = os.path.join(FONTS_DIR, name)
+    return ImageFont.truetype(f, size) if os.path.isfile(f) else ImageFont.load_default(size)
+
+
+def _wrap_words(text, font, max_w, draw):
+    lines, cur = [], ""
+    for w in text.split():
+        t = (cur + " " + w).strip()
+        if cur and draw.textlength(t, font=font) > max_w:
+            lines.append(cur); cur = w
+        else:
+            cur = t
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def ranking_layout(W, H, title, n):
+    """Positions shared by every clip of the ranking, so the list never jumps between clips."""
+    from PIL import Image, ImageDraw
+    portrait = H > W
+    d = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    tsize = int(W * (0.082 if portrait else 0.045))
+    tfont = _font("LuckiestGuy-Regular.ttf", tsize)
+    tlines = _wrap_words(title.upper(), tfont, W * 0.9, d)[:2]
+    asc, desc = tfont.getmetrics()
+    ty = int(H * (0.055 if portrait else 0.04))
+    list_top = ty + (asc + desc) * len(tlines) + int(H * 0.018)
+    room = H * (0.40 if portrait else 0.62)
+    rsize = int(min(W * (0.066 if portrait else 0.04), room / max(n, 1) / 1.22))
+    return dict(tfont=tfont, tlines=tlines, ty=ty, tlh=asc + desc, list_top=list_top, rfont=_font("ArchivoBlack-Regular.ttf", rsize),
+                rsize=rsize, rlh=int(rsize * 1.22), x=int(W * (0.055 if portrait else 0.04)), n=n)
+
+
+def ranking_pngs(tmp, i, W, H, L, labels, current):
+    """Two transparent full-frame layers for one clip: the list as it stands (labels of clips already shown),
+    and the label of the clip now playing (faded in on top)."""
+    from PIL import Image, ImageDraw
+    base = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    top = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    db, dt = ImageDraw.Draw(base), ImageDraw.Draw(top)
+    sw = max(3, int(L["tfont"].size * 0.09))
+    for k, line in enumerate(L["tlines"]):
+        lw = db.textlength(line, font=L["tfont"])
+        db.text(((W - lw) / 2, L["ty"] + k * L["tlh"]), line, font=L["tfont"], fill=(255, 255, 255, 255), stroke_width=sw, stroke_fill=(0, 0, 0, 255))
+    rs = max(3, int(L["rsize"] * 0.11))
+    numw = db.textlength(f"{L['n']}.", font=L["rfont"]) + L["rsize"] * 0.35
+    for r in range(1, L["n"] + 1):
+        y = L["list_top"] + (r - 1) * L["rlh"]
+        db.text((L["x"], y), f"{r}.", font=L["rfont"], fill=RANK_COLORS.get(r, (255, 255, 255, 255)), stroke_width=rs, stroke_fill=(0, 0, 0, 255))
+        lab = labels.get(r)
+        if not lab:
+            continue
+        lab = lab.upper()
+        if r == current:
+            dt.text((L["x"] + numw, y), lab, font=L["rfont"], fill=(255, 225, 77, 255), stroke_width=rs, stroke_fill=(0, 0, 0, 255))
+        else:
+            db.text((L["x"] + numw, y), lab, font=L["rfont"], fill=(255, 255, 255, 255), stroke_width=rs, stroke_fill=(0, 0, 0, 255))
+    fb, ft = os.path.join(tmp, f"rank{i}_base.png"), os.path.join(tmp, f"rank{i}_now.png")
+    base.save(fb); top.save(ft)
+    return fb, ft
+
+
 def sub_overlays(tmp, i, lines, W, H, style_key, position, size_key, dur):
     """Subtitle lines as PNG overlays: [{file, x, y, start, end, fin, fout}]."""
     st = STYLES.get(style_key, STYLES["gaming"])
@@ -732,6 +801,12 @@ def main():
     if args.no_compilation:
         separate = True
     titles = opts.get("titles", True) and not args.no_titles
+    ranking = opts.get("ranking") or {}
+    rank_on = bool(ranking.get("enabled"))
+    if rank_on:
+        titles = False   # the ranked list on screen takes the place of title cards
+        if not load_pillow():
+            die("Ranking videos need Pillow to draw the list. Run:  pip install pillow")
     W, H = SIZES[aspect]
     so = opts.get("subtitles") or {}
     subs = bool(so.get("enabled")) if args.subs is None else args.subs
@@ -792,6 +867,10 @@ def main():
             "\n\n  Point each one at a video on your computer, e.g.  --map S1=\"/path/to/video.mp4\"")
 
     clips = data.get("clips", [])
+    rank_layout, rank_shown = None, {}
+    if rank_on:
+        n_ranks = int(ranking.get("count") or max((int(c.get("rank") or 0) for c in clips), default=len(clips)))
+        rank_layout = ranking_layout(W, H, str(ranking.get("title") or "Ranking the funniest moments"), n_ranks)
     if not clips:
         die("clips.json has no clips turned on.")
 
@@ -881,6 +960,12 @@ def main():
                 else:
                     ty = int(H * (0.06 if (subs and c.get("captions")) else 0.80))
                 overlays.append(dict(file=tf_png, x=int((W - tw) / 2), y=ty, start=0.0, end=min(2.8, dur), fin=0.0, fout=0.15))
+            if rank_layout and c.get("rank"):
+                rk = int(c["rank"])
+                rank_shown[rk] = str(c.get("label") or c.get("title") or "")[:22]
+                fb, ft = ranking_pngs(tmp, i, W, H, rank_layout, rank_shown, rk)
+                overlays.append(dict(file=fb, x=0, y=0, start=0.0, end=dur, fin=0.0, fout=0.0))
+                overlays.append(dict(file=ft, x=0, y=0, start=min(0.15, dur / 4), end=dur, fin=0.3, fout=0.0))
             out = os.path.join(tmp, f"seg_{i:03d}.mp4")
             cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                    "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", src]

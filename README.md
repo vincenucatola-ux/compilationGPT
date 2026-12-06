@@ -37,6 +37,15 @@ The startup message says which extras are on.
 
 The hosted website (Vercel) can't run Whisper or download from other sites. It stays YouTube + Gemini.
 
+## Ranking videos
+
+Pick **Rank funniest**, say what to rank ("biggest fails", "funniest reactions"), choose how many (3–10) and hit **Find & rank the funniest**.
+- **Ranks by how funny each clip is.** The AI scores every clip only on how funny it is, and the list is ranked from that score.
+- **A 1–3 word label per clip,** like "Belly flop" or "Chair betrayal". You can edit any label.
+- **Reorder freely.** Move a clip up or down to change its rank.
+- **Preview it.** *Play compilation* shows the countdown with the on-screen list filling in.
+- **Download** makes one 9:16 video in the "Ranking the …" format: the title on top, the numbered list (gold, silver and bronze for 1–3), each label revealed as its clip plays, counting down to #1 (or #1 first).
+
 ## Two modes
 
 - **Find moments:** pull the best clips that match a request ("funniest moments", "every play by #12").

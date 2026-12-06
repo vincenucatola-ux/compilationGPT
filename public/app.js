@@ -1420,12 +1420,15 @@ $('#dlGo').onclick = async () => {
       state.dl = j;
       const pct = j.total ? Math.max(3, Math.round(100 * (j.done + (j.status === 'done' ? 0 : 0.5)) / (j.total + (single ? 0.3 : 0)))) : 3;
       $('#dlBar').style.width = `${Math.min(100, j.status === 'done' ? 100 : pct)}%`;
-      $('#dlStep').textContent = j.status === 'queued' ? 'Waiting for the last download to finish…' : j.step || '';
+      $('#dlStep').textContent = j.status === 'queued' ? 'Waiting for the last download to finish…'
+        : single && /^(Making|Grabbing) clip/.test(j.step || '') ? `${j.step} · all ${j.total} get joined into ONE video at the end` : j.step || '';
       if (j.status === 'error') throw new Error(j.error || 'The render stopped.');
       if (j.status === 'done') break;
     }
     const list = state.dl.files || [];
-    $('#dlStep').textContent = `Done: ${list.length} file${list.length > 1 ? 's' : ''} saved to your Downloads.${list.length > 1 ? ' If your browser asks, allow multiple downloads.' : ''}`;
+    $('#dlStep').textContent = single
+      ? `Done: one video (${list[0]?.name || 'compilation.mp4'}) saved to your Downloads.`
+      : `Done: ${list.length} file${list.length > 1 ? 's' : ''} saved to your Downloads.${list.length > 1 ? ' If your browser asks, allow multiple downloads.' : ''}`;
     files.innerHTML = list.map(f => `<li><span>${esc(f.name)} <span class="muted">· ${mb(f.size)}</span></span><a href="${f.url}" download="${esc(f.name)}">Download again</a></li>`).join('');
     files.hidden = !list.length;
     for (const [k, f] of list.entries()) { setTimeout(() => saveFile(f.url, f.name), k * 700); }

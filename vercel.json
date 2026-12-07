@@ -17,6 +17,9 @@
     },
     "api/layout.js": {
       "maxDuration": 120
+    },
+    "api/reframe.js": {
+      "maxDuration": 120
     }
   }
 }

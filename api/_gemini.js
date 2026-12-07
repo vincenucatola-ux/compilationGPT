@@ -739,6 +739,60 @@ export async function detectLayout({ key, model, source, start = 0, end = 12 }) 
   return { found: !!face, face, game: toBox(r.game) || { x: 0, y: 0, w: 1, h: 1 } };
 }
 
+// ---------- smart reframing: where the action is, second by second, for a vertical crop ----------
+const reframeSchema = {
+  type: 'OBJECT',
+  properties: {
+    wide: { type: 'BOOLEAN', description: 'true if the important action is too spread out to fit a narrow vertical window' },
+    points: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          time: { type: 'STRING', description: 'M:SS.s on the video clock' },
+          x: { type: 'NUMBER', description: 'horizontal centre of the focus, 0 (left edge) to 1000 (right edge)' },
+          y: { type: 'NUMBER', description: 'vertical centre of the focus, 0 (top) to 1000 (bottom)' },
+        },
+        required: ['time', 'x'],
+      },
+    },
+  },
+  required: ['points'],
+};
+
+export async function reframeClip({ key, model, source, start, end }) {
+  const dur = end - start;
+  const text = [
+    `This clip (${clock(start)} to ${clock(end)} on the video clock) will be cropped to a narrow vertical 9:16 phone video.`,
+    'Track where the viewer should be looking: the person talking or reacting, the player with the ball, the thing that falls, breaks or gets hit, the punchline.',
+    `Give one point every second from ${clock(start)} to ${clock(end)}: time (M:SS.s on the video clock), x = horizontal centre of that focus (0 = left edge, 1000 = right edge), y = vertical centre (0 = top, 1000 = bottom).`,
+    'Follow the action smoothly: move the point only when the focus really moves. When two people interact, centre between them if they are close, otherwise on whoever is talking or acting.',
+    'Set wide to true only if the key action is so spread out that a narrow vertical slice would miss it (for example a long-range pass, or two people at opposite edges of the frame).',
+  ].join('\n');
+  const { data } = await gemini(model, {
+    contents: [{ role: 'user', parts: [videoPart(source, start, end, dur > 40 ? 1 : 2), { text }] }],
+    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: reframeSchema, mediaResolution: 'MEDIA_RESOLUTION_LOW' },
+  }, key);
+  let r;
+  try { r = JSON.parse(answerText(data)); } catch { throw new Error('Could not read Gemini\'s framing answer'); }
+  const pts = [];
+  for (const p of r.points || []) {
+    let t = toSeconds(p.time);
+    if (!isFinite(t)) continue;
+    t = t >= start - 2 ? t - start : t;           // video clock, or (sometimes) seconds into the clip
+    const x = Number(p.x), y = Number(p.y);
+    if (!isFinite(x) || t < -1 || t > dur + 1) continue;
+    pts.push({ t: Math.max(0, Math.min(dur, t)), x: Math.max(0, Math.min(1, x / 1000)), y: isFinite(y) ? Math.max(0, Math.min(1, y / 1000)) : 0.5 });
+  }
+  pts.sort((a, b) => a.t - b.t);
+  return { wide: !!r.wide, points: pts };
+}
+
+export function demoReframe({ start, end }) {
+  const dur = end - start;
+  return { demo: true, wide: false, points: [{ t: 0, x: 0.42, y: 0.5 }, { t: dur / 2, x: 0.5, y: 0.5 }, { t: dur, x: 0.6, y: 0.5 }] };
+}
+
 // ================= demo versions (no API key) =================
 export function demoCues({ start, end, max = 3 }) {
   const dur = end - start, ideas = ['A cartoon jaw hitting the floor', 'A tiny violin playing sadly', 'A rocket blasting off into space'];

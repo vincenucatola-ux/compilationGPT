@@ -19,7 +19,7 @@ const parseTime = v => {
 };
 
 // ---------- persistent settings (this browser only) ----------
-const DEFAULTS = { maxClips: 10, minLen: 8, maxLen: 40, detail: 'standard', order: 'chrono', titles: true, apiKey: '', model: '', aspect: '9:16', fit: 'blur', separate: true, burnTitles: true,
+const DEFAULTS = { maxClips: 10, minLen: 8, maxLen: 40, detail: 'standard', order: 'chrono', titles: true, apiKey: '', model: '', aspect: '9:16', fit: 'smart', phoneView: true, separate: true, burnTitles: true,
   subsOn: false, subEngine: 'auto', dlMode: 'separate', rankTitle: '', rankN: 6, rankLen: 'short', rankOrder: 'countdown', subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
   mode: 'moments', target: 180, picsOn: false, picStyle: 'cartoon', picMax: 3, layoutOn: false, faceShare: 0.35, vertPreview: true };
 
@@ -196,6 +196,7 @@ async function importProject(p) {
     id: nextClip++, sourceId: map[c.sourceId], start: +c.start, end: +c.end, title: c.title || 'Clip', reason: c.reason || '', category: c.category || 'funny', score: c.score ?? 5, on: true,
     captions: c.captions || [], pics: (c.pics || []).map(x => ({ at: x.at, dur: x.dur, idea: x.idea || '', img: x.data })),
     ...(c.rank ? { rank: Number(c.rank), label: c.label || shortLabel(c.title) } : {}),
+    ...(c.frame ? { frame: c.frame } : {}),
   }));
   const rk = p.render?.ranking;
   state.ranking = !!rk?.enabled;
@@ -220,31 +221,38 @@ async function importProject(p) {
 
 // ---------- website -> app on this computer: hand the picked clips over and make the videos there ----------
 const APP_URL = 'http://localhost:3000';
-function handoff(project, mode) {
+function handoff(build, mode) {
   const step = $('#dlStep');
   $('#dlProg').hidden = false; $('#dlBar').style.width = '0';
   const w = window.open(`${APP_URL}/?handoff=1`, 'cgpt-app');
+  let project = null, ready = false;
   const fallback = msg => {
     step.innerHTML = `${msg} <button type="button" class="ghost sm" id="saveProj">Save the project file instead</button>`;
     $('#saveProj').onclick = () => {
-      const url = URL.createObjectURL(new Blob([JSON.stringify(project, null, 2)], { type: 'application/json' }));
+      const url = URL.createObjectURL(new Blob([JSON.stringify(project || {}, null, 2)], { type: 'application/json' }));
       saveFile(url, 'clips.json'); setTimeout(() => URL.revokeObjectURL(url), 3000);
     };
   };
   if (!w) return fallback('Your browser blocked the app window. Allow pop-ups for this site, then press Download again.');
   step.textContent = 'Opening CompilationGPT on your computer…';
   let sent = false;
-  const onMsg = e => {
-    if (e.origin !== APP_URL || e.source !== w || e.data?.cgpt !== 'ready' || sent) return;
+  const send = () => {
+    if (sent || !ready || !project) return;
     sent = true;
     w.postMessage({ cgpt: 'project', project, mode, name: slugName(state.lastPrompt) }, APP_URL);
     $('#dlBar').style.width = '100%';
     step.textContent = 'Sent to the app. Your videos are being made in the CompilationGPT tab and will land in your Downloads.';
     window.removeEventListener('message', onMsg);
   };
+  const onMsg = e => {
+    if (e.origin !== APP_URL || e.source !== w || e.data?.cgpt !== 'ready') return;
+    ready = true; send();
+  };
   window.addEventListener('message', onMsg);
+  Promise.resolve(typeof build === 'function' ? build() : build).then(p => { project = p; send(); })
+    .catch(e => { fallback(`Couldn't get the clips ready: ${esc(e.message)}`); });
   setTimeout(() => {
-    if (sent) return;
+    if (sent || !project) return;
     window.removeEventListener('message', onMsg);
     fallback('Couldn\'t reach the app on this computer. Double-click <b>Start CompilationGPT</b> on your Mac, then press Download again.');
   }, 12000);
@@ -618,12 +626,14 @@ function renderClips() {
           <span class="dur">${Math.round(c.end - c.start)}s</span>
           <span class="cat ${esc(c.category)}">${esc(c.category)}</span>
           <span class="score">${Number(c.score).toFixed(1)}/10</span>
+          ${c.frame ? `<span class="frametag">${c.frame.mode === 'fit' ? 'whole frame' : c.frame.auto ? 'AI framed' : 'custom frame'}</span>` : ''}
         </div>
         ${settings.subsOn ? capEditor(c) : ''}
         ${settings.picsOn ? picEditor(c) : ''}
       </div>
       <div class="acts">
         <button class="play" data-a="play" aria-label="Preview clip ${i + 1}">Play</button>
+        <button data-a="frame" aria-label="Reframe clip ${i + 1}" title="Move the vertical frame onto the action">Frame</button>
         <button data-a="up" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
         <button data-a="down" aria-label="Move down" ${i === state.clips.length - 1 ? 'disabled' : ''}>↓</button>
         <button data-a="toggle" class="${c.on ? 'on' : ''}" aria-label="${c.on ? 'Leave out of' : 'Put back in'} compilation" title="${c.on ? 'In the compilation' : 'Left out'}">${c.on ? '✓' : '○'}</button>
@@ -716,6 +726,7 @@ $('#clips').addEventListener('click', e => {
   const id = Number(b.closest('.clip').dataset.id), i = state.clips.findIndex(c => c.id === id), c = state.clips[i];
   const a = b.dataset.a;
   if (a === 'play') return playSingle(c);
+  if (a === 'frame') return openFrame(c);
   if (a === 'up' && i > 0) [state.clips[i - 1], state.clips[i]] = [state.clips[i], state.clips[i - 1]];
   if (a === 'down' && i < state.clips.length - 1) [state.clips[i + 1], state.clips[i]] = [state.clips[i], state.clips[i + 1]];
   if (a === 'toggle') c.on = !c.on;
@@ -874,6 +885,7 @@ function showCap(text) {
 
 function clipEnded() {
   endedGuard++;
+  if (state.framing && state.cur?.clip === state.framing && state.qi < 0) { pauseClip(); return; }
   if (state.qi >= 0 && state.qi < state.queue.length - 1) { state.qi++; return playQueued(); }
   pauseAll();
   if (state.qi >= 0) { state.qi = -1; state.queue = []; toast('Compilation finished.'); }
@@ -1228,6 +1240,193 @@ $('#boxes').addEventListener('pointerdown', e => {
 
 // the live 9:16 preview: gameplay crop at the bottom (the real player), facecam crop on top
 let ytm = null, ytmReady = false, ytmVid = '', faceLoop = 0;
+// ---------- reframing: where the vertical window sits in each clip ----------
+// clip.frame = { mode: 'crop' | 'fit', zoom: 1-2.5, keys: [{ t: seconds into clip, x: 0-1, y: 0-1 }], auto: true if the AI placed it }
+let frameLoop = 0;
+const outAspect = () => { const a = settings.layoutOn ? '9:16' : settings.aspect; return a === '9:16' ? 9 / 16 : a === '1:1' ? 1 : 16 / 9; };
+const srcAspect = src => (src?.kind === 'file' && vid.videoWidth && state.cur?.src === src ? vid.videoWidth / vid.videoHeight : src?.aspect || 16 / 9);
+function phoneOn() {
+  return !!(settings.phoneView && outAspect() < 1 && state.cur?.clip && !(settings.layoutOn && state.cur.src?.layout?.face));
+}
+function frameAt(c, t) {
+  const k = (c.frame?.keys || []).slice().sort((a, b) => a.t - b.t);
+  if (!k.length) return { x: 0.5, y: 0.5 };
+  if (t <= k[0].t) return { x: k[0].x, y: k[0].y ?? 0.5 };
+  for (let i = 1; i < k.length; i++) {
+    if (t <= k[i].t) { const f = (t - k[i - 1].t) / Math.max(0.001, k[i].t - k[i - 1].t); return { x: k[i - 1].x + (k[i].x - k[i - 1].x) * f, y: (k[i - 1].y ?? 0.5) + ((k[i].y ?? 0.5) - (k[i - 1].y ?? 0.5)) * f }; }
+  }
+  const l = k[k.length - 1]; return { x: l.x, y: l.y ?? 0.5 };
+}
+// the window as fractions of the full shot (same maths as render.py)
+function frameBox(c, t, sa) {
+  const z = Math.max(1, Math.min(2.5, c.frame?.zoom || 1)), oa = outAspect();
+  let h = 1 / z, w = (h * oa) / sa;
+  if (w > 1) { w = 1 / z; h = (w * sa) / oa; }
+  const p = frameAt(c, t);
+  return { x: Math.max(0, Math.min(1 - w, p.x - w / 2)), y: Math.max(0, Math.min(1 - h, p.y - h / 2)), w, h };
+}
+function applyFrameView() {
+  const cur = state.cur; if (!cur?.clip || !phoneOn()) return;
+  const st = $('#stage'), W = st.clientWidth, H = st.clientHeight, main = cur.src.kind === 'file' ? vid : $('#yt'), sa = srcAspect(cur.src);
+  const p = currentPos(), tc = p ? Math.max(0, p.t - cur.clip.start) : 0;
+  if (cur.clip.frame?.mode === 'fit') { // whole shot, centred (the export adds a blurred background)
+    const h = W / sa; Object.assign(main.style, { width: `${W}px`, height: `${h}px`, left: '0px', top: `${(H - h) / 2}px` });
+  } else cover(main, frameBox(cur.clip, tc, sa), W, H, sa);
+  if (state.framing === cur.clip) updateFramePanel(tc);
+}
+$('#phoneView').checked = !!settings.phoneView;
+$('#phoneView').addEventListener('change', e => { settings.phoneView = e.target.checked; save(); applyVert(); positionPic(); });
+
+// --- the Reframe editor (works with a mouse or a finger) ---
+function openFrame(c) {
+  if (outAspect() >= 1) return toast('Reframing is for vertical (9:16) or square videos. Change the format under Export.', { err: true });
+  state.framing = c;
+  if (!settings.phoneView) { settings.phoneView = true; $('#phoneView').checked = true; save(); }
+  $('#framePanel').hidden = false; $('#frameDrag').hidden = false;
+  $('#fpTitle').textContent = `· ${c.title}`;
+  const src = srcOf(c);
+  $('#fpMap').style.backgroundImage = src?.kind === 'youtube' ? `url(https://i.ytimg.com/vi/${src.videoId}/hqdefault.jpg)` : 'none';
+  playSingle(c);
+  // the video (where you drag) at the top of the screen, the controls right under it
+  $('#stage').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function closeFrame() {
+  state.framing = null; $('#framePanel').hidden = true; $('#frameDrag').hidden = true; renderClips();
+}
+function ensureFrame(c) { c.frame = c.frame || { mode: 'crop', zoom: 1, keys: [{ t: 0, x: 0.5, y: 0.5 }] }; if (!c.frame.keys?.length) c.frame.keys = [{ t: 0, x: 0.5, y: 0.5 }]; return c.frame; }
+function clipTime() { const p = currentPos(), c = state.framing; return c && p ? Math.max(0, Math.min(c.end - c.start, p.t - c.start)) : 0; }
+// the point being edited: the one within 0.6 s of the playhead, else a new one there
+function keyAt(c, t, create) {
+  const f = ensureFrame(c);
+  if (f.keys.length === 1 && !create) return f.keys[0];
+  let best = null; f.keys.forEach(k => { if (!best || Math.abs(k.t - t) < Math.abs(best.t - t)) best = k; });
+  if (best && Math.abs(best.t - t) < 0.6 && !create) return best;
+  const p = frameAt(c, t), k = { t: Math.round(t * 10) / 10, x: p.x, y: p.y };
+  f.keys.push(k); f.keys.sort((a, b) => a.t - b.t); return k;
+}
+function updateFramePanel(tc) {
+  const c = state.framing; if (!c) return;
+  const dur = c.end - c.start, f = c.frame || {};
+  $('#fpHead').style.left = `${Math.min(100, (tc / dur) * 100)}%`;
+  $('#fpT').textContent = `${tc.toFixed(1)}s`;
+  const marks = (f.keys || []).map(k => `<span class="k" style="left:${(k.t / dur) * 100}%"></span>`).join('');
+  const bar = $('#fpBar');
+  if (bar.dataset.marks !== marks) { bar.querySelectorAll('.k').forEach(e => e.remove()); bar.insertAdjacentHTML('beforeend', marks); bar.dataset.marks = marks; }
+  const n = (f.keys || []).length;
+  $('#fpInfo').textContent = f.mode === 'fit' ? 'Whole frame' : n > 1 ? `Pans through ${n} points${f.auto ? ' (AI)' : ''}` : 'Stays in one place';
+  $('#fpWhole').checked = f.mode === 'fit';
+  $('#fpZoom').value = f.zoom || 1; $('#fpZoomV').textContent = `${Number(f.zoom || 1).toFixed(1)}×`;
+  const b = f.mode === 'fit' ? { x: 0, y: 0, w: 1, h: 1 } : frameBox(c, tc, srcAspect(srcOf(c)));
+  Object.assign($('#fpWin').style, { left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%` });
+  const mp = $('#fpMap');
+  if (srcOf(c)?.kind === 'file' && vid.videoWidth) { // live thumbnail of the full shot for uploads
+    let cv = mp.querySelector('canvas');
+    if (!cv) { cv = document.createElement('canvas'); cv.width = 320; cv.height = 180; Object.assign(cv.style, { width: '100%', height: '100%', display: 'block' }); mp.prepend(cv); }
+    cv.getContext('2d').drawImage(vid, 0, 0, cv.width, cv.height);
+  }
+}
+function moveFrame(c, dxN, dyN) {
+  const f = ensureFrame(c); f.mode = 'crop'; f.auto = false;
+  const k = keyAt(c, clipTime(), false);
+  k.x = Math.max(0, Math.min(1, k.x + dxN)); k.y = Math.max(0, Math.min(1, k.y + dyN));
+}
+// drag on the video: the picture follows your finger
+(() => {
+  const el = $('#frameDrag'); let last = null;
+  el.addEventListener('pointerdown', e => { if (!state.framing) return; el.setPointerCapture(e.pointerId); last = { x: e.clientX, y: e.clientY }; pauseClip(); });
+  el.addEventListener('pointermove', e => {
+    if (!last || !state.framing) return;
+    const main = state.cur?.src?.kind === 'file' ? vid : $('#yt');
+    const fw = main.getBoundingClientRect().width || 1, fh = main.getBoundingClientRect().height || 1;
+    moveFrame(state.framing, -(e.clientX - last.x) / fw, -(e.clientY - last.y) / fh);
+    last = { x: e.clientX, y: e.clientY };
+    applyFrameView();
+  });
+  const up = () => { if (last) { last = null; renderClips(); } };
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  // the mini map: tap or drag to put the frame there
+  const mp = $('#fpMap'); let mapDown = false;
+  const mapSet = e => { const r = mp.getBoundingClientRect(), c = state.framing; if (!c) return; const f = ensureFrame(c); f.mode = 'crop'; f.auto = false; const k = keyAt(c, clipTime(), false); k.x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); k.y = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)); applyFrameView(); };
+  mp.addEventListener('pointerdown', e => { mapDown = true; mp.setPointerCapture(e.pointerId); pauseClip(); mapSet(e); });
+  mp.addEventListener('pointermove', e => { if (mapDown) mapSet(e); });
+  mp.addEventListener('pointerup', () => { mapDown = false; renderClips(); });
+  // scrub the clip
+  const bar = $('#fpBar'); let barDown = false;
+  const seek = e => { const c = state.framing; if (!c) return; const r = bar.getBoundingClientRect(); seekClip(c.start + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (c.end - c.start)); };
+  bar.addEventListener('pointerdown', e => { barDown = true; bar.setPointerCapture(e.pointerId); pauseClip(); seek(e); });
+  bar.addEventListener('pointermove', e => { if (barDown) seek(e); });
+  bar.addEventListener('pointerup', () => { barDown = false; });
+})();
+function pauseClip() { try { state.cur?.src.kind === 'youtube' ? yt.pauseVideo() : vid.pause(); } catch {} }
+function seekClip(t) { try { state.cur?.src.kind === 'youtube' ? yt.seekTo(t, true) : (vid.currentTime = t); } catch {} setTimeout(applyFrameView, 60); }
+$('#fpPlay').onclick = () => {
+  const c = state.framing; if (!c) return;
+  const playing = state.cur?.src.kind === 'youtube' ? yt?.getPlayerState?.() === 1 : !vid.paused;
+  if (playing) return pauseClip();
+  const p = currentPos();
+  if (!p || p.t >= c.end - 0.15 || p.t < c.start) return playSingle(c);
+  try { state.cur.src.kind === 'youtube' ? yt.playVideo() : vid.play(); } catch {}
+};
+$('#fpDone').onclick = closeFrame;
+$('#fpCenter').onclick = () => { const c = state.framing; if (!c) return; c.frame = { mode: 'crop', zoom: c.frame?.zoom || 1, keys: [{ t: 0, x: 0.5, y: 0.5 }] }; applyFrameView(); renderClips(); };
+$('#fpWhole').onchange = e => { const c = state.framing; if (!c) return; const f = ensureFrame(c); f.mode = e.target.checked ? 'fit' : 'crop'; applyFrameView(); renderClips(); };
+$('#fpZoom').oninput = e => { const c = state.framing; if (!c) return; const f = ensureFrame(c); f.zoom = Number(e.target.value); f.mode = 'crop'; applyFrameView(); };
+$('#fpZoom').onchange = () => renderClips();
+$('#fpAdd').onclick = () => { const c = state.framing; if (!c) return; ensureFrame(c).mode = 'crop'; keyAt(c, clipTime(), true); c.frame.auto = false; applyFrameView(); renderClips(); toast('Pan point added. Drag the video to set where the frame is at this moment.'); };
+$('#fpDel').onclick = () => {
+  const c = state.framing; if (!c?.frame?.keys?.length) return;
+  const t = clipTime(); let i = 0; c.frame.keys.forEach((k, j) => { if (Math.abs(k.t - t) < Math.abs(c.frame.keys[i].t - t)) i = j; });
+  if (c.frame.keys.length === 1) return toast('That\'s the only point. Use Center to reset it.');
+  c.frame.keys.splice(i, 1); applyFrameView(); renderClips();
+};
+$('#fpAI').onclick = async () => {
+  const c = state.framing; if (!c) return;
+  const b = $('#fpAI'); b.disabled = true; b.textContent = 'Watching the clip…';
+  try { await aiFrame(c); toast(c.frame.mode === 'fit' ? 'The action is too wide for a vertical crop, so this clip shows the whole frame.' : 'Framed to follow the action. Drag to fine-tune.'); }
+  catch (e) { toast(`Auto-framing failed: ${e.message}`, { err: true, ms: 8000 }); }
+  b.disabled = false; b.textContent = 'Follow the action (AI)'; applyFrameView(); renderClips();
+};
+
+// AI framing: points every second -> a few smooth pan points
+async function aiFrame(c) {
+  const src = srcOf(c);
+  const d = await api('/api/reframe', { source: srcBody(src), start: c.start, end: c.end, model: settings.model || undefined });
+  const dur = c.end - c.start;
+  if (d.wide) { c.frame = { mode: 'fit', zoom: 1, keys: [{ t: 0, x: 0.5, y: 0.5 }], auto: true }; return; }
+  let pts = (d.points || []).filter(p => isFinite(p.t) && isFinite(p.x));
+  if (!pts.length) { c.frame = { mode: 'crop', zoom: 1, keys: [{ t: 0, x: 0.5, y: 0.5 }], auto: true }; return; }
+  // smooth out jitter (median of 3), then keep only the points where the movement changes
+  const med = (a, b, x) => [a, b, x].sort((p, q) => p - q)[1];
+  pts = pts.map((p, i) => ({ t: p.t, x: med(pts[Math.max(0, i - 1)].x, p.x, pts[Math.min(pts.length - 1, i + 1)].x), y: med(pts[Math.max(0, i - 1)].y ?? 0.5, p.y ?? 0.5, pts[Math.min(pts.length - 1, i + 1)].y ?? 0.5) }));
+  if (pts[0].t > 0.3) pts.unshift({ ...pts[0], t: 0 });
+  if (pts[pts.length - 1].t < dur - 0.3) pts.push({ ...pts[pts.length - 1], t: dur });
+  const keep = new Set([0, pts.length - 1]);
+  const rdp = (a, b) => { // Douglas-Peucker on x over time
+    let far = -1, fd = 0.04;
+    for (let i = a + 1; i < b; i++) {
+      const f = (pts[i].t - pts[a].t) / Math.max(0.001, pts[b].t - pts[a].t), dx = Math.abs(pts[i].x - (pts[a].x + (pts[b].x - pts[a].x) * f));
+      if (dx > fd) { fd = dx; far = i; }
+    }
+    if (far > 0) { keep.add(far); rdp(a, far); rdp(far, b); }
+  };
+  rdp(0, pts.length - 1);
+  let keys = [...keep].sort((a, b) => a - b).map(i => ({ t: Math.round(pts[i].t * 10) / 10, x: Math.round(pts[i].x * 1000) / 1000, y: Math.round(pts[i].y * 1000) / 1000 }));
+  if (keys.length > 10) keys = keys.filter((_, i) => i % Math.ceil(keys.length / 10) === 0 || i === keys.length - 1);
+  if (keys.every(k => Math.abs(k.x - keys[0].x) < 0.03)) keys = [{ ...keys[0], t: 0 }];
+  c.frame = { mode: 'crop', zoom: 1, keys, auto: true };
+}
+// frame every clip that hasn't been framed yet (used by Smart crop before downloading)
+async function autoFrameAll(list, onStep) {
+  const todo = list.filter(c => !c.frame && srcOf(c) && (srcOf(c).kind === 'youtube' || srcOf(c).fileUri));
+  let done = 0, failed = 0;
+  await pool(todo, 2, async c => {
+    try { await aiFrame(c); } catch { failed++; }
+    done++; onStep?.(done, todo.length);
+  });
+  renderClips();
+  return { done, failed, total: todo.length };
+}
+
 function vertOn() {
   const src = state.cur?.src;
   return !!(settings.layoutOn && settings.vertPreview && !state.editBoxes && src?.layout?.face);
@@ -1238,10 +1437,20 @@ function cover(el, box, rw, rh, aspect) {
   Object.assign(el.style, { width: `${fw}px`, height: `${fh}px`, left: `${rw / 2 - (box.x + box.w / 2) * fw}px`, top: `${rh / 2 - (box.y + box.h / 2) * fh}px` });
 }
 function applyVert() {
-  const st = $('#stage'), gw = $('#gameWin'), fw = $('#faceWin'), on = vertOn();
-  st.classList.toggle('vert', on);
+  const st = $('#stage'), gw = $('#gameWin'), fw = $('#faceWin'), on = vertOn(), ph = !on && phoneOn();
+  st.classList.toggle('vert', on || ph);
+  st.style.aspectRatio = ph ? String(outAspect()) : '';
   fw.hidden = !on;
   const main = state.cur?.src?.kind === 'file' ? vid : $('#yt');
+  if (ph) {
+    Object.assign(gw.style, { top: '0px', height: '100%' });
+    [$('#yt'), vid].forEach(el => el && el !== main && el.removeAttribute('style'));
+    applyFrameView();
+    if (!frameLoop) { const loop = () => { applyFrameView(); frameLoop = requestAnimationFrame(loop); }; frameLoop = requestAnimationFrame(loop); }
+    positionPic();
+    return;
+  }
+  cancelAnimationFrame(frameLoop); frameLoop = 0;
   if (!on) {
     gw.removeAttribute('style');
     [$('#yt'), vid].forEach(el => el && el.removeAttribute('style'));
@@ -1294,7 +1503,7 @@ function syncMirror(p) {
   } catch {}
 }
 new ResizeObserver(() => { applyVert(); placeBoxes(); }).observe($('#stage'));
-vid.addEventListener('loadedmetadata', () => { applyVert(); placeBoxes(); });
+vid.addEventListener('loadedmetadata', () => { if (state.cur?.src?.kind === 'file' && vid.videoWidth) state.cur.src.aspect = vid.videoWidth / vid.videoHeight; applyVert(); placeBoxes(); });
 
 // ---------- export ----------
 function exportData(list) {
@@ -1315,7 +1524,7 @@ function exportData(list) {
       ...(ranking ? { ranking } : {}),
     },
     sources: state.sources.filter(s => on.some(c => c.sourceId === s.id)).map(s => ({ id: s.id, kind: s.kind, title: s.title, url: s.url || null, fileName: s.fileName || null, localPath: s.localPath || null, duration: s.duration ? Math.round(s.duration) : null, layout: s.layout?.face ? { face: s.layout.face, game: s.layout.game || { x: 0, y: 0, w: 1, h: 1 } } : null })),
-    clips: on.map((c, i) => ({ n: i + 1, sourceId: c.sourceId, start: c.start, end: c.end, title: c.title, reason: c.reason, category: c.category, score: c.score, ...(ranking ? { rank: c.rank, label: c.label || shortLabel(c.title) } : {}), captions: c.captions || [], pics: settings.picsOn ? (c.pics || []).filter(p => p.img).map(p => ({ at: p.at, dur: p.dur, idea: p.idea, data: p.img })) : [] })),
+    clips: on.map((c, i) => ({ n: i + 1, sourceId: c.sourceId, start: c.start, end: c.end, title: c.title, reason: c.reason, category: c.category, score: c.score, ...(ranking ? { rank: c.rank, label: c.label || shortLabel(c.title) } : {}), ...(c.frame ? { frame: c.frame } : {}), captions: c.captions || [], pics: settings.picsOn ? (c.pics || []).filter(p => p.img).map(p => ({ at: p.at, dur: p.dur, idea: p.idea, data: p.img })) : [] })),
   };
 }
 function chapters() {
@@ -1394,10 +1603,19 @@ $('#dlGo').onclick = async () => {
   const picked = state.clips.filter(c => state.sel.has(c.id));
   if (!picked.length) return;
   const single = settings.dlMode === 'single' || state.ranking;
-  const project = exportData(picked);
   const files = $('#dlFiles'), prog = $('#dlProg');
   files.hidden = true; files.innerHTML = '';
-  if (!state.cfg.render && !state.cfg.uploads) return handoff(project, single ? 'single' : 'separate');
+  // Smart crop: the AI frames any clip you haven't framed yourself, before the video is made
+  const smart = settings.fit === 'smart' && outAspect() < 1 && !settings.layoutOn && picked.some(c => !c.frame);
+  const frameFirst = async () => {
+    if (!smart) return;
+    $('#dlProg').hidden = false;
+    const r = await autoFrameAll(picked, (k, n) => { $('#dlStep').textContent = `Framing clip ${k} of ${n} so the action stays in the shot…`; $('#dlBar').style.width = `${Math.round(30 * k / n)}%`; });
+    if (r.failed) toast(`${r.failed} clip${r.failed > 1 ? 's' : ''} couldn't be auto-framed and will use the center.`, { ms: 7000 });
+  };
+  if (!state.cfg.render && !state.cfg.uploads) return handoff(async () => { await frameFirst(); return exportData(picked); }, single ? 'single' : 'separate');
+  if (state.cfg.render) { state.dl = { status: 'queued' }; renderDl(); try { await frameFirst(); } catch {} }
+  const project = exportData(picked);
   if (!state.cfg.render) {
     prog.hidden = false; $('#dlBar').style.width = '0';
     $('#dlStep').innerHTML = state.cfg.uploads

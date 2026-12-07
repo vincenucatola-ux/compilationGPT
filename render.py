@@ -672,17 +672,54 @@ def sub_overlays(tmp, i, lines, W, H, style_key, position, size_key, dur):
     return out
 
 
+# ---------------- reframing: a crop window that can sit anywhere and move during the clip ----------------
+def _piecewise(keys, attr, dur):
+    """ffmpeg expression for a value that moves linearly between keyframes over time t."""
+    pts = sorted(((max(0.0, min(dur, float(k.get("t", 0)))), max(0.0, min(1.0, float(k.get(attr, 0.5))))) for k in keys), key=lambda p: p[0])
+    dedup = []
+    for t, v in pts:
+        if dedup and t - dedup[-1][0] < 0.05:
+            dedup[-1] = (t, v)
+        else:
+            dedup.append((t, v))
+    pts = dedup or [(0.0, 0.5)]
+    expr = f"{pts[-1][1]:.4f}"
+    for (t0, v0), (t1, v1) in reversed(list(zip(pts, pts[1:]))):
+        expr = f"if(lt(t,{t1:.3f}),{v0:.4f}+({v1 - v0:.4f})*(t-{t0:.3f})/{max(t1 - t0, 0.001):.3f},{expr})"
+    return f"if(lt(t,{pts[0][0]:.3f}),{pts[0][1]:.4f},{expr})"
+
+
+def reframe_filter(frame, iw, ih, W, H, dur):
+    """crop=... for the clip's frame (keys of x/y centres 0-1, zoom). None if it can't apply."""
+    if not frame or not iw or not ih:
+        return None
+    keys = frame.get("keys") or [{"t": 0, "x": 0.5, "y": 0.5}]
+    zoom = max(1.0, min(3.0, float(frame.get("zoom") or 1)))
+    out_a = W / H
+    ch = ih / zoom
+    cw = ch * out_a
+    if cw > iw:
+        cw = iw / zoom
+        ch = cw / out_a
+    cw, ch = max(2, int(cw) // 2 * 2), max(2, int(ch) // 2 * 2)
+    xe = f"max(0,min({iw - cw},({_piecewise(keys, 'x', dur)})*{iw}-{cw / 2:.1f}))"
+    ye = f"max(0,min({ih - ch},({_piecewise(keys, 'y', dur)})*{ih}-{ch / 2:.1f}))"
+    return f"crop=w={cw}:h={ch}:x='{xe}':y='{ye}',scale={W}:{H},setsar=1"
+
+
 def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=None, pics=(), audio_in="[1:a]", pic_in=2,
-                 overlays=(), ov_in=None, title_img=None):
+                 overlays=(), ov_in=None, title_img=None, reframe=None):
     fade = min(0.25, dur / 6)
-    if stack:  # facecam crop on top, gameplay crop below, a thin dark seam between them
+    if reframe and not stack:  # the clip's own frame (dragged in the app, or placed by the AI)
+        v = f"[0:v]{reframe}"
+    elif stack:  # facecam crop on top, gameplay crop below, a thin dark seam between them
         FH, GH = stack["fh"], H - stack["fh"]
         (fw, fh, fx, fy), (gw, gh, gx, gy) = stack["face"], stack["game"]
         v = (f"[0:v]split=2[fa][ga];"
              f"[fa]crop={fw}:{fh}:{fx}:{fy},scale={W}:{FH}:force_original_aspect_ratio=increase,crop={W}:{FH},setsar=1[fc];"
              f"[ga]crop={gw}:{gh}:{gx}:{gy},scale={W}:{GH}:force_original_aspect_ratio=increase,crop={W}:{GH},setsar=1[gc];"
              f"[fc][gc]vstack=inputs=2,drawbox=x=0:y={FH - 3}:w=iw:h=6:color=black@0.7:t=fill")
-    elif fit == "crop":
+    elif fit in ("crop", "smart"):
         v = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1"
     else:  # blurred copy of the clip behind the full frame
         v = (f"[0:v]split=2[a][b];"
@@ -763,7 +800,7 @@ def main():
     ap.add_argument("--full-download", action="store_true", help="download whole linked videos instead of fetching only the clips")
     ap.add_argument("--out", default="out", help="output folder (default: out)")
     ap.add_argument("--aspect", choices=SIZES.keys(), help="override the format chosen in the app")
-    ap.add_argument("--fit", choices=["blur", "crop"], help="override the fit chosen in the app")
+    ap.add_argument("--fit", choices=["blur", "crop", "smart"], help="override the fit chosen in the app")
     ap.add_argument("--separate", dest="separate", action="store_true", default=None, help="also save each clip as its own video")
     ap.add_argument("--no-separate", dest="separate", action="store_false")
     ap.add_argument("--no-compilation", action="store_true", help="only save each clip on its own (skip the joined video)")
@@ -966,6 +1003,16 @@ def main():
                 fb, ft = ranking_pngs(tmp, i, W, H, rank_layout, rank_shown, rk)
                 overlays.append(dict(file=fb, x=0, y=0, start=0.0, end=dur, fin=0.0, fout=0.0))
                 overlays.append(dict(file=ft, x=0, y=0, start=min(0.15, dur / 4), end=dur, fin=0.3, fout=0.0))
+            clip_fit, refr = fit, None
+            fr = c.get("frame") or None
+            if fr and not stack:
+                if fr.get("mode") == "fit":
+                    clip_fit = "blur"
+                else:
+                    if src not in size_cache:
+                        size_cache[src] = probe_size(src)
+                    if size_cache[src]:
+                        refr = reframe_filter(fr, *size_cache[src], W, H, dur)
             out = os.path.join(tmp, f"seg_{i:03d}.mp4")
             cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                    "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", src]
@@ -978,7 +1025,7 @@ def main():
                 cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", pf]
             for o in overlays:
                 cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", o["file"]]
-            fc = build_filter(W, H, fit, dur, title_file, font, aspect, ass_file, stack=stack,
+            fc = build_filter(W, H, clip_fit, dur, title_file, font, aspect, ass_file, stack=stack, reframe=refr,
                               pics=[p for _, p in pic_files], audio_in=audio_in, pic_in=pic_in,
                               overlays=overlays, ov_in=pic_in + len(pic_files), title_img=img_titles)
             cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",

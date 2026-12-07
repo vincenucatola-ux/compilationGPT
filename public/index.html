@@ -97,6 +97,7 @@
         </div>
         <div id="cap" class="cap" hidden></div>
         <div id="rankOv" class="rankov" hidden></div>
+        <div id="frameDrag" class="framedrag" hidden aria-label="Drag to move the frame"></div>
         <div id="sub" class="sub" hidden></div>
         <div id="empty" class="empty">
           <svg viewBox="0 0 520 220" role="img" aria-label="Clips pulled from long videos into one reel">
@@ -128,7 +129,32 @@
         <button id="next" type="button" class="ghost" disabled aria-label="Next clip">Next</button>
         <button id="stop" type="button" class="ghost" disabled>Stop</button>
         <span id="now" class="now"></span>
+        <label class="check phonechk" title="Show clips the way the vertical video will look"><input id="phoneView" type="checkbox"> Phone view</label>
         <span id="runtime" class="runtime"></span>
+      </div>
+      <div id="framePanel" class="framepanel" hidden>
+        <div class="fp-head">
+          <b>Reframe <span id="fpTitle"></span></b>
+          <button id="fpDone" type="button" class="primary sm">Done</button>
+        </div>
+        <p class="muted small fp-hint">Drag the video to move the frame onto the action. What you see is exactly what downloads.</p>
+        <div class="fp-row">
+          <button id="fpAI" type="button" class="ghost sm">Follow the action (AI)</button>
+          <button id="fpCenter" type="button" class="ghost sm">Center</button>
+          <label class="check"><input id="fpWhole" type="checkbox"> Show the whole frame</label>
+        </div>
+        <label class="fp-zoom">Zoom <input id="fpZoom" type="range" min="1" max="2.5" step="0.05" value="1"><span id="fpZoomV">1.0×</span></label>
+        <div class="fp-time">
+          <button id="fpPlay" type="button" class="ghost sm" aria-label="Play or pause">⏯</button>
+          <div id="fpBar" class="fp-bar"><i id="fpHead"></i></div>
+          <span id="fpT" class="muted small">0.0s</span>
+        </div>
+        <div class="fp-row">
+          <button id="fpAdd" type="button" class="ghost sm">Add pan point here</button>
+          <button id="fpDel" type="button" class="ghost sm">Remove nearest point</button>
+          <span id="fpInfo" class="muted small"></span>
+        </div>
+        <div class="fp-map"><div id="fpMap" class="fp-mapbox"><i id="fpWin"></i></div><span class="muted small">Full shot · the box is what's in frame</span></div>
       </div>
       <div id="timelines" class="timelines"></div>
     </div>
@@ -252,7 +278,7 @@
           <select id="aspect"><option value="9:16">9:16 vertical (TikTok, Shorts, Reels)</option><option value="16:9">16:9 (YouTube)</option><option value="1:1">1:1 square</option></select>
         </label>
         <label>Fit
-          <select id="fit"><option value="blur">Blurred background</option><option value="crop">Crop to fill</option></select>
+          <select id="fit"><option value="smart">Smart crop: AI follows the action</option><option value="crop">Crop the center</option><option value="blur">Whole frame + blurred background</option></select>
         </label>
       </div>
       <label class="check"><input id="burnTitles" type="checkbox" checked> Put the clip title on screen</label>

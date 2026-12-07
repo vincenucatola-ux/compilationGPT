@@ -43,6 +43,7 @@ const { default: captions } = await import('./api/captions.js');
 const { default: cues } = await import('./api/cues.js');
 const { default: image } = await import('./api/image.js');
 const { default: layout } = await import('./api/layout.js');
+const { default: reframe } = await import('./api/reframe.js');
 const { resolveKey, checkAccess } = await import('./api/_gemini.js');
 const { wordsToCaptionLines } = await import('./api/_whisper.js');
 
@@ -295,6 +296,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/cues') { req.body = await readJson(req); return await cues(req, res); }
     if (url.pathname === '/api/image') { req.body = await readJson(req); return await image(req, res); }
     if (url.pathname === '/api/layout') { req.body = await readJson(req); return await layout(req, res); }
+    if (url.pathname === '/api/reframe') { req.body = await readJson(req); return await reframe(req, res); }
     if (url.pathname === '/api/upload' && req.method === 'POST') return await upload(req, res);
     if (url.pathname === '/api/fetch' && req.method === 'POST') { if (!checkAccess(req, res)) return; return startFetch(req, res, await readJson(req)); }
     if (url.pathname === '/api/fetch') { const j = jobs.get(url.searchParams.get('job')); return j ? res.status(200).json(j) : res.status(404).json({ error: 'Unknown download' }); }

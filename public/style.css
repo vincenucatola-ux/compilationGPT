@@ -185,7 +185,7 @@ label input,label select{margin-top:4px;color:var(--ink)}
 
 /* ---------- stage: normal 16:9, or the 9:16 streamer stack ---------- */
 .win{position:absolute;inset:0;overflow:hidden}
-.stage.vert{aspect-ratio:9/16;width:min(100%,400px);margin:0 auto}
+.stage.vert{aspect-ratio:9/16;width:min(100%,400px,36vh);margin:0 auto}
 .stage.vert .win{inset:auto;left:0;right:0}
 .stage.vert #gameWin iframe,.stage.vert #gameWin video,.stage.vert #ytm,.stage.vert .facewin iframe{position:absolute;inset:auto;pointer-events:none;max-width:none}
 .stage.vert #gameWin video{object-fit:fill}
@@ -291,3 +291,25 @@ details.adv summary{cursor:pointer;color:var(--muted);font-size:13px}
 .rankov li b{display:inline-block;min-width:1.6em}
 .rankov li.r1 b{color:#ffd34d}.rankov li.r2 b{color:#d7dde6}.rankov li.r3 b{color:#e39b5b}
 .rankov li.now span{color:#ffe14d;animation:capin .35s ease}
+
+/* reframing */
+.phonechk{margin-left:auto;font-size:13px;white-space:nowrap}
+.framedrag{position:absolute;inset:0;z-index:4;cursor:grab;touch-action:none;outline:2px dashed rgba(255,225,77,.85);outline-offset:-2px}
+.framedrag:active{cursor:grabbing}
+.framepanel{border:1px solid rgba(255,225,77,.45);border-radius:12px;padding:12px;margin-top:10px;display:grid;gap:10px;background:rgba(255,225,77,.04)}
+.fp-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.fp-head b{font:600 15px Sora,sans-serif}
+.fp-hint{margin:0}
+.fp-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.fp-zoom{display:flex;align-items:center;gap:10px;font-size:13px}
+.fp-zoom input{flex:1;min-height:0;accent-color:#ffe14d}
+.fp-time{display:flex;align-items:center;gap:10px}
+.fp-bar{position:relative;flex:1;height:26px;border-radius:7px;background:#23262b;cursor:pointer;touch-action:none}
+.fp-bar i{position:absolute;top:0;bottom:0;width:2px;background:#fff;pointer-events:none}
+.fp-bar .k{position:absolute;top:4px;width:12px;height:18px;margin-left:-6px;border-radius:4px;background:#ffe14d;border:2px solid #111;pointer-events:none}
+.fp-map{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.fp-mapbox{position:relative;width:200px;aspect-ratio:16/9;border-radius:6px;background:#000 center/cover no-repeat;overflow:hidden;touch-action:none;cursor:pointer}
+.fp-mapbox i{position:absolute;border:2px solid #ffe14d;box-shadow:0 0 0 999px rgba(0,0,0,.45);border-radius:2px;pointer-events:none}
+.clip .frametag{font-size:11px;padding:2px 7px;border-radius:99px;background:#2b2f35;color:#ffe14d}
+@media (max-width:600px){.fp-mapbox{width:150px}.framepanel{padding:10px}}
+.stage{scroll-margin-top:72px}

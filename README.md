@@ -37,6 +37,16 @@ The startup message says which extras are on.
 
 The hosted website (Vercel) can't run Whisper or download from other sites. It stays YouTube + Gemini.
 
+## Framing vertical videos
+
+- **Smart crop (the default Fit):** before a 9:16 or square video is made, the AI watches each clip and moves the frame to follow the action, instead of always cutting the center. Clips where the action is too wide to fit show the whole frame over a blurred background.
+- **Frame button** on any clip opens the editor:
+  - **Phone preview:** shows exactly what will download.
+  - **Drag the video** (mouse or finger) to move the frame. Use the slider to zoom.
+  - **Pan points:** add points to make the frame move during the clip.
+  - **More controls:** *Follow the action (AI)*, *Center*, or *Show the whole frame*.
+- **Phone view** (next to the play buttons): plays the whole compilation in that phone framing.
+
 ## Ranking videos
 
 Pick **Rank funniest**, say what to rank ("biggest fails", "funniest reactions"), choose how many (3–10) and hit **Find & rank the funniest**.

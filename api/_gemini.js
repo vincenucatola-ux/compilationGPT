@@ -57,16 +57,25 @@ export function resolveKey(req) {
 const FALLBACKS = ['gemini-3.6-flash', 'gemini-3.5-flash-lite'];
 const transient = (status, msg) => [429, 500, 503, 504].includes(status) || /high demand|overloaded|unavailable|try again/i.test(msg || '');
 
-async function gemini(model, body, key) {
+async function gemini(model, body, key, { timeoutMs, deadlineMs } = {}) {
   const chain = [...new Set([model || DEFAULT_MODEL, ...FALLBACKS])];
+  const until = deadlineMs ? Date.now() + deadlineMs : Infinity;
   let last;
   for (const m of chain) {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await fetch(`${API}/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify(body),
-      });
+      if (Date.now() > until) throw last || Object.assign(new Error('Gemini took too long. Try again in a minute.'), { status: 504 });
+      let r;
+      try {
+        r = await fetch(`${API}/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+          body: JSON.stringify(body),
+          ...(timeoutMs ? { signal: AbortSignal.timeout(Math.min(timeoutMs, Math.max(1000, until - Date.now()))) } : {}),
+        });
+      } catch (e) { // timed out: try the next attempt / model
+        last = Object.assign(new Error('Gemini took too long to answer.'), { status: 504 });
+        continue;
+      }
       const data = await r.json().catch(() => ({}));
       if (r.ok) return { data, model: m };
       let msg = data?.error?.message || `Gemini returned HTTP ${r.status}`;
@@ -765,16 +774,24 @@ export async function reframeClip({ key, model, source, start, end }) {
   const text = [
     `This clip (${clock(start)} to ${clock(end)} on the video clock) will be cropped to a narrow vertical 9:16 phone video.`,
     'Track where the viewer should be looking: the person talking or reacting, the player with the ball, the thing that falls, breaks or gets hit, the punchline.',
-    `Give one point every second from ${clock(start)} to ${clock(end)}: time (M:SS.s on the video clock), x = horizontal centre of that focus (0 = left edge, 1000 = right edge), y = vertical centre (0 = top, 1000 = bottom).`,
+    `Give exactly ${Math.min(40, Math.ceil(dur) + 1)} points, one per second from ${clock(start)} to ${clock(end)}, then stop: time (M:SS.s on the video clock), x = horizontal centre of that focus (0 = left edge, 1000 = right edge), y = vertical centre (0 = top, 1000 = bottom).`,
     'Follow the action smoothly: move the point only when the focus really moves. When two people interact, centre between them if they are close, otherwise on whoever is talking or acting.',
     'Set wide to true only if the key action is so spread out that a narrow vertical slice would miss it (for example a long-range pass, or two people at opposite edges of the frame).',
   ].join('\n');
+  const n = Math.min(40, Math.ceil(dur) + 1);
+  const schema = JSON.parse(JSON.stringify(reframeSchema));
+  schema.properties.points.maxItems = n + 2;
   const { data } = await gemini(model, {
-    contents: [{ role: 'user', parts: [videoPart(source, start, end, dur > 40 ? 1 : 2), { text }] }],
-    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: reframeSchema, mediaResolution: 'MEDIA_RESOLUTION_LOW' },
-  }, key);
+    contents: [{ role: 'user', parts: [videoPart(source, start, end), { text }] }],
+    generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: schema, mediaResolution: 'MEDIA_RESOLUTION_LOW', maxOutputTokens: 120 + n * 60 },
+  }, key, { timeoutMs: 45000, deadlineMs: 100000 });
   let r;
-  try { r = JSON.parse(answerText(data)); } catch { throw new Error('Could not read Gemini\'s framing answer'); }
+  const raw = answerText(data);
+  try { r = JSON.parse(raw); } catch { // answer cut off at the length cap: keep the points that did arrive
+    const got = [...raw.matchAll(/\{[^{}]*"time"\s*:\s*"([^"]+)"[^{}]*"x"\s*:\s*([\d.]+)(?:[^{}]*"y"\s*:\s*([\d.]+))?[^{}]*\}/g)].map(m => ({ time: m[1], x: +m[2], y: m[3] ? +m[3] : 500 }));
+    if (!got.length) throw new Error('Could not read Gemini\'s framing answer');
+    r = { wide: /"wide"\s*:\s*true/.test(raw), points: got };
+  }
   const pts = [];
   for (const p of r.points || []) {
     let t = toSeconds(p.time);

@@ -781,7 +781,8 @@ export async function reframeClip({ key, model, source, start, end }) {
   const n = Math.min(40, Math.ceil(dur) + 1);
   const schema = JSON.parse(JSON.stringify(reframeSchema));
   schema.properties.points.maxItems = n + 2;
-  const { data } = await gemini(model, {
+  // following the action is a simple job: the fast model answers in seconds (the big ones can take minutes on video)
+  const { data } = await gemini(model || 'gemini-3.5-flash-lite', {
     contents: [{ role: 'user', parts: [videoPart(source, start, end), { text }] }],
     generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: schema, mediaResolution: 'MEDIA_RESOLUTION_LOW', maxOutputTokens: 120 + n * 60 },
   }, key, { timeoutMs: 45000, deadlineMs: 100000 });

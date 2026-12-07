@@ -13,6 +13,7 @@ export default function handler(req, res) {
     whisper: process.env.LOCAL_SERVER === '1' && !!process.env.HAS_WHISPER,
     links: process.env.LOCAL_SERVER === '1' && !!process.env.HAS_YTDLP,
     render: process.env.LOCAL_SERVER === '1' && !!process.env.HAS_FFMPEG,
+    live: process.env.LOCAL_SERVER === '1' && !!process.env.HAS_FFMPEG && !!process.env.HAS_YTDLP,
     // websites allowed to hand clips over to this local app for downloading
     handoffOrigins: process.env.LOCAL_SERVER === '1'
       ? ['https://compilation-gpt.vercel.app', ...String(process.env.HANDOFF_ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean)]

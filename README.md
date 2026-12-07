@@ -56,6 +56,21 @@ Pick **Rank funniest**, say what to rank ("biggest fails", "funniest reactions")
 - **Preview it.** *Play compilation* shows the countdown with the on-screen list filling in.
 - **Download** makes one 9:16 video in the "Ranking the …" format: the title on top, the numbered list (gold, silver and bronze for 1–3), each label revealed as its clip plays, counting down to #1 (or #1 first).
 
+## Live clipping (Mac app)
+
+Pick **● Live**, paste a live stream link (Twitch, YouTube Live, Kick and other links yt-dlp can open), and hit **Start live clipping**.
+- **Records while it watches.** The app records the stream and checks the newest stretch every 1, 2 or 5 minutes (your pick).
+- **Clips arrive on their own.** Each strong moment becomes a finished vertical clip with captions and smart framing. It shows up in the live panel, ready to play or download.
+- **Keep clips scoring** decides how picky it is (higher means fewer, stronger clips).
+- **Stop** ends the recording, checks the last stretch, and finishes any clips still being made. **Download all** saves every clip.
+- Needs the Mac app running (ffmpeg and yt-dlp). On the website, Live hands the job to the app on your Mac, just like Download does. Sessions stop by themselves after 8 hours.
+
+## Templates
+
+The chips at the top set everything in one tap: shape, length, captions, titles and what to look for.
+- **Built in:** TikTok Gaming, Podcast, Sports, IRL Stream, Streamer facecam, Scary, YouTube 16:9.
+- **+ Save mine** saves your current settings as your own template (kept in this browser).
+
 ## Two modes
 
 - **Find moments:** pull the best clips that match a request ("funniest moments", "every play by #12").

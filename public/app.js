@@ -20,7 +20,7 @@ const parseTime = v => {
 
 // ---------- persistent settings (this browser only) ----------
 const DEFAULTS = { maxClips: 10, minLen: 8, maxLen: 40, detail: 'standard', order: 'chrono', titles: true, apiKey: '', model: '', aspect: '9:16', fit: 'smart', phoneView: true, separate: true, burnTitles: true,
-  subsOn: false, subEngine: 'auto', dlMode: 'separate', rankTitle: '', rankN: 6, rankLen: 'short', rankOrder: 'countdown', subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
+  subsOn: false, subEngine: 'auto', dlMode: 'separate', rankTitle: '', rankN: 6, rankLen: 'short', rankOrder: 'countdown', liveEvery: 120, liveMin: 6, template: '', subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
   mode: 'moments', target: 180, picsOn: false, picStyle: 'cartoon', picMax: 3, layoutOn: false, faceShare: 0.35, vertPreview: true };
 
 // Subtitle looks. Keep in sync with STYLES in render.py and .cs-* in style.css.
@@ -59,6 +59,7 @@ async function loadConfig() {
   updateMode();
   if (state.cfg.links) $('#urlIn').placeholder = 'YouTube, TikTok, Twitch or Instagram link';
   listenForHandoff();
+  resumeLive();
   renderSubsPanel?.();
   if (state.cfg.locked && !settings.accessCode) {
     $('#settings').showModal();
@@ -227,6 +228,7 @@ function handoff(build, mode) {
   const w = window.open(`${APP_URL}/?handoff=1`, 'cgpt-app');
   let project = null, ready = false;
   const fallback = msg => {
+    if (mode === 'live') { $('#lvStatus').innerHTML = msg; return; }
     step.innerHTML = `${msg} <button type="button" class="ghost sm" id="saveProj">Save the project file instead</button>`;
     $('#saveProj').onclick = () => {
       const url = URL.createObjectURL(new Blob([JSON.stringify(project || {}, null, 2)], { type: 'application/json' }));
@@ -239,9 +241,10 @@ function handoff(build, mode) {
   const send = () => {
     if (sent || !ready || !project) return;
     sent = true;
-    w.postMessage({ cgpt: 'project', project, mode, name: slugName(state.lastPrompt) }, APP_URL);
+    w.postMessage(mode === 'live' ? { cgpt: 'live', live: project } : { cgpt: 'project', project, mode, name: slugName(state.lastPrompt) }, APP_URL);
     $('#dlBar').style.width = '100%';
     step.textContent = 'Sent to the app. Your videos are being made in the CompilationGPT tab and will land in your Downloads.';
+    if (mode === 'live') { $('#lvStatus').textContent = 'Sent. The CompilationGPT tab is recording the stream and clipping it.'; $('#lvStep').textContent = 'Watch the clips come in there. Keep that tab and the app open while the stream runs.'; }
     window.removeEventListener('message', onMsg);
   };
   const onMsg = e => {
@@ -262,7 +265,13 @@ function listenForHandoff() {
   if (!new URLSearchParams(location.search).has('handoff') || !window.opener) return;
   const allowed = state.cfg.handoffOrigins || [];
   window.addEventListener('message', async e => {
-    if (!allowed.includes(e.origin) || e.data?.cgpt !== 'project') return;
+    if (!allowed.includes(e.origin)) return;
+    if (e.data?.cgpt === 'live') {   // the website asked this app to clip a live stream
+      history.replaceState(null, '', location.pathname);
+      settings.mode = 'live'; save(); renderMode(); updateButtons();
+      return beginLive(e.data.live);
+    }
+    if (e.data?.cgpt !== 'project') return;
     history.replaceState(null, '', location.pathname);
     if (!(await importProject(e.data.project))) return;
     settings.dlMode = e.data.mode === 'single' ? 'single' : 'separate'; save();
@@ -407,7 +416,13 @@ const RANK_PRESETS = [
   ['Best reactions', 'The funniest reactions: shock, laughing fits, disbelief.'],
   ['Most unhinged', 'The most unhinged, chaotic moments that make no sense out of context.'],
 ];
-const presetList = () => (settings.mode === 'condense' ? CONDENSE_PRESETS : settings.mode === 'rank' ? RANK_PRESETS : PRESETS);
+const LIVE_PRESETS = [
+  ['Funny + hype', 'The funniest and most hype moments: big laughs, wild reactions, chat going crazy, insane plays.'],
+  ['Funniest only', 'Only the genuinely funny moments: big laughs, absurd situations, perfect comedic timing.'],
+  ['Clutch plays', 'Clutch plays, insane skill moments and big wins.'],
+  ['Rage + fails', 'Rage moments, fails, and things going horribly wrong.'],
+];
+const presetList = () => (settings.mode === 'condense' ? CONDENSE_PRESETS : settings.mode === 'rank' ? RANK_PRESETS : settings.mode === 'live' ? LIVE_PRESETS : PRESETS);
 function renderPresets() { $('#presets').innerHTML = presetList().map((p, i) => `<button type="button" data-i="${i}">${esc(p[0])}</button>`).join(''); }
 $('#presets').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -418,12 +433,13 @@ $('#presets').addEventListener('click', e => {
 
 // ---------- mode: find moments, or condense a long video ----------
 function renderMode() {
-  const c = settings.mode === 'condense', rk = settings.mode === 'rank';
+  const c = settings.mode === 'condense', rk = settings.mode === 'rank', lv = settings.mode === 'live';
   document.querySelectorAll('.modes button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === settings.mode)));
-  $('#momentOpts').hidden = c || rk; $('#orderWrap').hidden = c || rk; $('#targetWrap').hidden = !c; $('#rankOpts').hidden = !rk;
+  $('#momentOpts').hidden = c || rk || lv; $('#orderWrap').hidden = c || rk || lv; $('#targetWrap').hidden = !c; $('#rankOpts').hidden = !rk; $('#liveOpts').hidden = !lv;
   $('#prompt').placeholder = c
     ? 'Optional: what to keep. e.g. His most famous lines and the story about the stolen bike.'
     : rk ? 'e.g. Funniest fails. I\'ll rank them by how funny they are and label each one.'
+    : lv ? 'What to clip while they\'re live, e.g. The funniest and most hype moments.'
     : 'e.g. Every catch and every drop by #12. Label which are highlights and which are lowlights.';
   renderPresets(); updateButtons();
 }
@@ -453,7 +469,7 @@ const bind = (id, key, num) => {
 };
 bind('maxClips', 'maxClips', 1); bind('minLen', 'minLen', 1); bind('maxLen', 'maxLen', 1);
 bind('detail', 'detail'); bind('order', 'order'); bind('titles', 'titles'); bind('apiKey', 'apiKey'); bind('model', 'model'); bind('accessCode', 'accessCode');
-bind('subEngine', 'subEngine'); bind('rankTitle', 'rankTitle'); bind('rankN', 'rankN', 1); bind('rankLen', 'rankLen'); bind('rankOrder', 'rankOrder'); bind('aspect', 'aspect'); bind('fit', 'fit'); bind('separate', 'separate'); bind('burnTitles', 'burnTitles');
+bind('subEngine', 'subEngine'); bind('rankTitle', 'rankTitle'); bind('liveEvery', 'liveEvery', 1); bind('liveMin', 'liveMin', 1); bind('rankN', 'rankN', 1); bind('rankLen', 'rankLen'); bind('rankOrder', 'rankOrder'); bind('aspect', 'aspect'); bind('fit', 'fit'); bind('separate', 'separate'); bind('burnTitles', 'burnTitles');
 $('#order').addEventListener('change', () => { if (state.clips.length) { orderClips(); renderAll(); } });
 $('#openSettings').onclick = () => $('#settings').showModal();
 
@@ -474,6 +490,7 @@ async function pool(items, limit, fn) {
 
 $('#go').addEventListener('click', findMoments);
 async function findMoments() {
+  if (settings.mode === 'live') return startLive();
   const prompt = $('#prompt').value.trim();
   const ready = state.sources.filter(s => s.status === 'ready');
   if (!state.sources.length) return toast('Add a YouTube link or a video file first.', { err: true });
@@ -575,6 +592,131 @@ function finishCondense(found, prompt, errors, demo) {
   renderAll();
 }
 function setProg(f, text) { $('#progBar').style.width = `${Math.round(f * 100)}%`; $('#progText').textContent = text; }
+
+// ---------- templates: one tap sets the format, crop, subtitles and clip length ----------
+const TPL_KEYS = ['aspect', 'fit', 'subsOn', 'subStyle', 'subPos', 'subSize', 'burnTitles', 'minLen', 'maxLen', 'layoutOn'];
+const BUILT_IN_TEMPLATES = [
+  { id: 'tiktok', name: 'TikTok Gaming', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'gaming', subPos: 'lower', subSize: 'm', burnTitles: true, minLen: 8, maxLen: 30, layoutOn: false } },
+  { id: 'podcast', name: 'Podcast', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'doc', subPos: 'lower', subSize: 'm', burnTitles: false, minLen: 20, maxLen: 60, layoutOn: false } },
+  { id: 'sports', name: 'Sports', s: { aspect: '9:16', fit: 'smart', subsOn: false, subStyle: 'sports', subPos: 'lower', subSize: 'm', burnTitles: true, minLen: 6, maxLen: 25, layoutOn: false } },
+  { id: 'irl', name: 'IRL Stream', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'irl', subPos: 'lower', subSize: 'm', burnTitles: true, minLen: 8, maxLen: 35, layoutOn: false } },
+  { id: 'streamer', name: 'Streamer facecam', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'gaming', subPos: 'center', subSize: 'm', burnTitles: true, minLen: 8, maxLen: 30, layoutOn: true } },
+  { id: 'scary', name: 'Scary', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'horror', subPos: 'center', subSize: 'l', burnTitles: true, minLen: 8, maxLen: 30, layoutOn: false } },
+  { id: 'youtube', name: 'YouTube 16:9', s: { aspect: '16:9', fit: 'blur', subsOn: false, subStyle: 'doc', subPos: 'bottom', subSize: 'm', burnTitles: true, minLen: 10, maxLen: 60, layoutOn: false } },
+];
+const loadCustomTpl = () => { try { return JSON.parse(localStorage.getItem('cgpt.templates') || '[]'); } catch { return []; } };
+const saveCustomTpl = list => { try { localStorage.setItem('cgpt.templates', JSON.stringify(list)); } catch {} };
+function renderTemplates() {
+  const all = [...BUILT_IN_TEMPLATES, ...loadCustomTpl()];
+  $('#tplList').innerHTML = all.map(t => `<button type="button" data-tpl="${esc(t.id)}" class="${settings.template === t.id ? 'on' : ''}">${esc(t.name)}${t.custom ? '<span class="x" data-del="' + esc(t.id) + '" title="Delete this template">×</span>' : ''}</button>`).join('')
+    + '<button type="button" data-tpl="__save" title="Save the current format, subtitle and length settings">+ Save mine</button>';
+}
+function applyTemplate(t) {
+  Object.assign(settings, t.s, { template: t.id }); save(); syncInputs(); updateMode(); renderMode(); renderAll(); refreshSub?.();
+  toast(`Template "${t.name}": ${t.s.aspect}${t.s.fit === 'smart' ? ', smart crop' : ''}${t.s.subsOn ? `, ${t.s.subStyle} subtitles` : ''}${t.s.layoutOn ? ', facecam on top' : ''}.`);
+  renderTemplates();
+}
+$('#tplList').addEventListener('click', e => {
+  const del = e.target.closest('[data-del]');
+  if (del) { e.stopPropagation(); saveCustomTpl(loadCustomTpl().filter(t => t.id !== del.dataset.del)); if (settings.template === del.dataset.del) { settings.template = ''; save(); } return renderTemplates(); }
+  const b = e.target.closest('[data-tpl]'); if (!b) return;
+  if (b.dataset.tpl === '__save') {
+    const name = (prompt('Name this template (it saves your format, crop, subtitle style and clip length):', 'My template') || '').trim().slice(0, 30);
+    if (!name) return;
+    const t = { id: 'c' + Date.now().toString(36), name, custom: true, s: Object.fromEntries(TPL_KEYS.map(k => [k, settings[k]])) };
+    saveCustomTpl([...loadCustomTpl(), t]); settings.template = t.id; save(); renderTemplates();
+    return toast(`Saved "${name}".`);
+  }
+  const t = [...BUILT_IN_TEMPLATES, ...loadCustomTpl()].find(x => x.id === b.dataset.tpl);
+  if (t) applyTemplate(t);
+});
+renderTemplates();
+
+// ---------- live clipping ----------
+let livePoll = 0;
+function liveRequest() {
+  const url = $('#liveUrl').value.trim();
+  const prompt = $('#prompt').value.trim() || LIVE_PRESETS[0][1];
+  const render = exportData([]).render;
+  return { url, prompt, every: Number(settings.liveEvery) || 120, minScore: Number(settings.liveMin) || 6, render, minLen: settings.minLen, maxLen: settings.maxLen, model: settings.model || undefined };
+}
+async function startLive() {
+  const req = liveRequest();
+  if (!/^https?:\/\/\S+/.test(req.url)) { $('#liveUrl').focus(); return toast('Paste the live stream\'s link (YouTube or Twitch).', { err: true }); }
+  if (!state.cfg.live) {
+    if (state.cfg.uploads) return toast('Live clipping needs yt-dlp and ffmpeg on this computer. Double-click Setup Mac, then restart the app.', { err: true, ms: 9000 });
+    // the website can't record streams: the app on this computer does it
+    $('#livePanel').hidden = false; $('#lvTitle').textContent = 'Live clipping'; $('#lvStatus').textContent = 'Handing the stream to the CompilationGPT app on your computer…';
+    $('#lvStep').textContent = 'A CompilationGPT tab will open and start clipping. Keep it (and the app) open while the stream runs.';
+    $('#lvClips').innerHTML = ''; ['#lvStop', '#lvAll'].forEach(x => { $(x).hidden = true; }); $('#lvClose').hidden = false;
+    return handoff(async () => req, 'live');
+  }
+  await beginLive(req);
+}
+async function beginLive(req) {
+  $('#livePanel').hidden = false; $('#lvClose').hidden = true; $('#lvStop').hidden = false;
+  $('#lvTitle').textContent = 'Live clipping'; $('#lvStatus').textContent = 'Opening the stream…'; $('#lvStep').textContent = ''; $('#lvClips').innerHTML = '';
+  $('#livePanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  try {
+    const s = await api('/api/live/start', req);
+    showLive(s); pollLive(s.id);
+  } catch (e) { $('#lvStatus').textContent = `Couldn't start: ${e.message}`; $('#lvStop').hidden = true; $('#lvClose').hidden = false; state.live = null; }
+  updateButtons();
+}
+function pollLive(id) {
+  clearTimeout(livePoll);
+  const tick = async () => {
+    try {
+      const r = await fetch(`/api/live?id=${encodeURIComponent(id)}`, { headers: authHeaders() });
+      if (r.ok) showLive(await r.json());
+    } catch {}
+    if (state.live && ['starting', 'recording', 'finishing'].includes(state.live.status)) livePoll = setTimeout(tick, 2500);
+  };
+  livePoll = setTimeout(tick, 1500);
+}
+function showLive(s) {
+  const prev = state.live;
+  state.live = s;
+  const on = ['starting', 'recording', 'finishing'].includes(s.status);
+  $('#livePanel').hidden = false;
+  $('#lvTitle').textContent = s.title || 'Live clipping';
+  document.querySelector('#livePanel .livedot').classList.toggle('on', s.status === 'recording');
+  const mmss = x => `${Math.floor(x / 60)}:${String(Math.round(x % 60)).padStart(2, '0')}`;
+  $('#lvStatus').textContent = s.status === 'recording'
+    ? `● Recording · ${mmss(s.recorded)} so far · ${s.clips.length} clip${s.clips.length === 1 ? '' : 's'}${s.analyzing ? ' · checking now…' : s.nextCheck != null ? ` · next check in ${mmss(s.nextCheck)}` : ''}${s.demo ? ' · demo mode (sample moments)' : ''}`
+    : s.status === 'finishing' ? `Stopping · clipping the last stretch… (${s.clips.length} clips so far)`
+    : s.status === 'done' ? `Done · ${s.clips.length} clip${s.clips.length === 1 ? '' : 's'} from ${mmss(s.recorded)} of stream`
+    : s.status === 'error' ? `Stopped: ${s.error || 'something went wrong'}` : 'Opening the stream…';
+  $('#lvStep').textContent = s.status === 'recording' || s.status === 'finishing' ? s.step : '';
+  $('#lvStop').hidden = !on; $('#lvClose').hidden = on; $('#lvAll').hidden = !s.clips.length;
+  const box = $('#lvClips');
+  if (!s.clips.length) {
+    box.innerHTML = on ? `<div class="lv-empty">Clips show up here as moments happen (the AI checks every ${Math.round(s.every / 60)} min).</div>` : '';
+  } else if (!prev || prev.id !== s.id || prev.clips.length !== s.clips.length || !box.querySelector('.lv-clip')) {
+    box.innerHTML = s.clips.slice().reverse().map(c => `<div class="lv-clip">
+      <video src="${c.url}" controls preload="metadata" playsinline></video>
+      <div class="meta"><b>${esc(c.title)}</b><span class="muted">${mmss(c.at)} into the stream · ${Number(c.score).toFixed(1)}/10${c.framed ? ` · ${esc(c.framed)}` : ''}</span><a href="${c.url}?dl=1" download="${esc(c.file)}">Download</a></div>
+    </div>`).join('');
+  }
+  updateButtons();
+}
+$('#lvStop').onclick = async () => {
+  if (!state.live) return;
+  $('#lvStop').disabled = true;
+  try { showLive(await api('/api/live/stop', { id: state.live.id })); pollLive(state.live.id); } catch (e) { toast(e.message, { err: true }); }
+  $('#lvStop').disabled = false;
+};
+$('#lvClose').onclick = () => { $('#livePanel').hidden = true; if (state.live && !['starting', 'recording', 'finishing'].includes(state.live.status)) state.live = null; updateButtons(); };
+$('#lvAll').onclick = () => (state.live?.clips || []).forEach((c, k) => setTimeout(() => saveFile(`${c.url}?dl=1`, c.file), k * 700));
+// reopen a running session after a page reload
+async function resumeLive() {
+  if (!state.cfg.live) return;
+  try {
+    const d = await (await fetch('/api/live', { headers: authHeaders() })).json();
+    const s = (d.sessions || []).filter(x => ['starting', 'recording', 'finishing'].includes(x.status)).pop();
+    if (s) { showLive(s); pollLive(s.id); }
+  } catch {}
+}
 
 // ---------- ranking: list order = rank (1 = funniest, top of the list) ----------
 const FILLER = /^(of|the|a|an|and|to|in|on|for|with|at|by|from|my|his|her|their)$/i;
@@ -1680,7 +1822,9 @@ function updateButtons() {
   go.disabled = state.busy;
   const cd = settings.mode === 'condense';
   const rkm = settings.mode === 'rank';
-  go.textContent = state.busy ? (cd ? 'Condensing…' : rkm ? 'Ranking…' : 'Finding moments…') : cd ? 'Condense video' : rkm ? (state.clips.length ? 'Rank again' : 'Find & rank the funniest') : state.clips.length ? 'Find moments again' : 'Find moments';
+  const lvm = settings.mode === 'live', lvOn = state.live && ['starting', 'recording', 'finishing'].includes(state.live.status);
+  go.textContent = lvm ? (lvOn ? 'Live clipping is running' : 'Start live clipping') : state.busy ? (cd ? 'Condensing…' : rkm ? 'Ranking…' : 'Finding moments…') : cd ? 'Condense video' : rkm ? (state.clips.length ? 'Rank again' : 'Find & rank the funniest') : state.clips.length ? 'Find moments again' : 'Find moments';
+  if (lvm) go.disabled = !!lvOn;
 }
 function renderAll() { renderSources(); renderClips(); renderDl(); renderTimelines(); renderSubsPanel(); renderPicsPanel(); renderLayoutPanel(); renderExport(); updateNow(); updateButtons(); applyVert(); placeBoxes(); }
 

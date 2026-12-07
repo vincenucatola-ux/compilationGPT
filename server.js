@@ -46,6 +46,7 @@ const { default: layout } = await import('./api/layout.js');
 const { default: reframe } = await import('./api/reframe.js');
 const { resolveKey, checkAccess } = await import('./api/_gemini.js');
 const { wordsToCaptionLines } = await import('./api/_whisper.js');
+const { createLive } = await import('./live.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const types = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.m4v': 'video/mp4', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.ttf': 'font/ttf', '.json': 'application/json' };
@@ -263,6 +264,21 @@ function startRender(req, res, b) {
   renderQueue = q.catch(() => {});
   res.status(200).json({ job: id });
 }
+// ---------- live clipping ----------
+// render.py runs one at a time: live clips wait their turn behind downloads
+const enqueue = fn => { const q = renderQueue.then(fn); renderQueue = q.catch(() => {}); return q; };
+const live = createLive({ PY, MEDIA, root, toGemini, runWhisper, enqueue, has: { get whisper() { return !!process.env.HAS_WHISPER; } } });
+async function liveStart(req, res, b) {
+  if (!checkAccess(req, res)) return;
+  if (!process.env.HAS_YTDLP || !process.env.HAS_FFMPEG) return res.status(400).json({ error: 'Live clipping needs yt-dlp and ffmpeg. Double-click Setup Mac, then restart the app.' });
+  const { key, demo } = resolveKey(req);
+  try {
+    const sess = await live.start({ ...b, key, demo, model: typeof b.model === 'string' && /^[\w.\-]+$/.test(b.model) ? b.model : undefined });
+    if (sess.status === 'error') return res.status(400).json({ error: sess.error, id: sess.id });
+    res.status(200).json(live.view(sess));
+  } catch (e) { res.status(400).json({ error: e.message }); }
+}
+
 function serveRender(req, res, rel) {
   const parts = rel.split('/').map(decodeURIComponent);
   const file = path.join(RENDERS, ...parts);
@@ -304,6 +320,14 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/render' && req.method === 'POST') { if (!checkAccess(req, res)) return; return startRender(req, res, await readJson(req, 200e6)); }
     if (url.pathname === '/api/render') { const j = renders.get(url.searchParams.get('job')); return j ? res.status(200).json(j) : res.status(404).json({ error: 'Unknown render' }); }
     if (url.pathname.startsWith('/renders/')) return serveRender(req, res, url.pathname.slice(9));
+    if (url.pathname === '/api/live/start' && req.method === 'POST') return await liveStart(req, res, await readJson(req));
+    if (url.pathname === '/api/live/stop' && req.method === 'POST') { if (!checkAccess(req, res)) return; const b = await readJson(req); const x = live.stop(b.id); return x ? res.status(200).json(live.view(x)) : res.status(404).json({ error: 'Unknown live session' }); }
+    if (url.pathname === '/api/live') {
+      const id = url.searchParams.get('id');
+      if (!id) return res.status(200).json({ sessions: live.list().map(live.view) });
+      const x = live.get(id); return x ? res.status(200).json(live.view(x)) : res.status(404).json({ error: 'Unknown live session' });
+    }
+    if (url.pathname.startsWith('/live/')) return live.serve(req, res, url.pathname.slice(6));
     if (url.pathname.startsWith('/media/')) return serveMedia(req, res, decodeURIComponent(url.pathname.slice(7)));
 
     let p = decodeURIComponent(url.pathname);
@@ -327,6 +351,7 @@ server.listen(PORT, () => {
     ? '  No GEMINI_API_KEY found: running in DEMO mode (sample moments). Add a key to .env or in the app settings.\n'
     : '  Gemini key loaded. Real analysis is on.');
   console.log(`  Whisper subtitles: ${process.env.HAS_WHISPER ? 'on' : 'off (pip install faster-whisper)'}`);
+  console.log(`  Live clipping: ${process.env.HAS_YTDLP && process.env.HAS_FFMPEG ? 'on' : 'off (needs yt-dlp and ffmpeg)'}`);
   console.log(`  Download finished videos: ${process.env.HAS_FFMPEG ? 'on' : 'off (needs ffmpeg)'}`);
   console.log(`  TikTok / Twitch / Instagram links: ${process.env.HAS_YTDLP ? 'on' : 'off (pip install yt-dlp)'}\n`);
 });

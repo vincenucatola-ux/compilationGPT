@@ -5,3 +5,4 @@ whisper_sub.py
 media/
 .venv/
 *.command
+live.js

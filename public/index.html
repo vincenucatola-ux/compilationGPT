@@ -39,10 +39,23 @@
 
     <div class="step">
       <h2><span class="n">2</span>What do you want?</h2>
+      <div class="tplbar">
+        <span class="muted small">Template</span>
+        <div id="tplList" class="chips tpls" aria-label="Templates"></div>
+      </div>
       <div class="modes" role="radiogroup" aria-label="What to make">
-        <button type="button" role="radio" data-mode="moments">Find moments</button>
+        <button type="button" role="radio" data-mode="moments" title="Find moments">Moments</button>
         <button type="button" role="radio" data-mode="condense" title="Condense a long video">Condense</button>
-        <button type="button" role="radio" data-mode="rank">Rank funniest</button>
+        <button type="button" role="radio" data-mode="rank" title="Rank the funniest">Rank</button>
+        <button type="button" role="radio" data-mode="live" title="Clip a live stream as it happens"><span class="livedot"></span>Live</button>
+      </div>
+      <div id="liveOpts" class="liveopts" hidden>
+        <label>Stream link<input id="liveUrl" type="url" placeholder="Paste a YouTube or Twitch live link" autocomplete="off"></label>
+        <div class="grid2">
+          <label>Check every<select id="liveEvery"><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option></select></label>
+          <label>Keep clips scoring<select id="liveMin"><option value="5">5+ (more clips)</option><option value="6">6+</option><option value="7">7+</option><option value="8">8+ (only bangers)</option></select></label>
+        </div>
+        <p class="muted small">Clips are made with your template: format, smart crop, subtitles and clip length. Runs in the CompilationGPT app on your computer.</p>
       </div>
       <textarea id="prompt" rows="3" placeholder="e.g. Every catch and every drop by #12. Label which are highlights and which are lowlights."></textarea>
       <div id="presets" class="chips" aria-label="Prompt ideas"></div>
@@ -157,6 +170,16 @@
         <div class="fp-map"><div id="fpMap" class="fp-mapbox"><i id="fpWin"></i></div><span class="muted small">Full shot · the box is what's in frame</span></div>
       </div>
       <div id="timelines" class="timelines"></div>
+    </div>
+
+    <div id="livePanel" class="panel livepanel" hidden>
+      <div class="lv-head">
+        <div><span class="livedot on"></span><b id="lvTitle">Live</b></div>
+        <div class="lv-tools"><button id="lvAll" type="button" class="ghost sm" hidden>Download all</button><button id="lvStop" type="button" class="ghost sm">Stop</button><button id="lvClose" type="button" class="ghost sm" hidden>Close</button></div>
+      </div>
+      <p id="lvStatus" class="lv-status"></p>
+      <p id="lvStep" class="muted small lv-step"></p>
+      <div id="lvClips" class="lv-clips"></div>
     </div>
 
     <div class="panel">

@@ -179,7 +179,7 @@ label input,label select{margin-top:4px;color:var(--ink)}
 
 
 /* ---------- mode switch ---------- */
-.modes{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;background:#111316;border:1px solid var(--line);border-radius:10px;margin-bottom:10px}
+.modes{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:4px;background:#111316;border:1px solid var(--line);border-radius:10px;margin-bottom:10px}
 .modes button{min-height:36px;border:0;background:transparent;color:var(--muted);font-size:13px;padding:6px 4px;white-space:nowrap}
 .modes button[aria-checked=true]{background:var(--panel2);color:var(--ink);box-shadow:0 0 0 1px #3b4048}
 
@@ -313,3 +313,26 @@ details.adv summary{cursor:pointer;color:var(--muted);font-size:13px}
 .clip .frametag{font-size:11px;padding:2px 7px;border-radius:99px;background:#2b2f35;color:#ffe14d}
 @media (max-width:600px){.fp-mapbox{width:150px}.framepanel{padding:10px}}
 .stage{scroll-margin-top:72px}
+
+/* templates */
+.tplbar{display:flex;align-items:center;gap:8px;margin:0 0 10px;flex-wrap:wrap}
+.tpls button.on{border-color:var(--accent);color:var(--ink);background:rgba(255,90,78,.14)}
+.tpls .x{margin-left:6px;opacity:.6}
+/* live */
+.livedot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff3b30;margin-right:6px;vertical-align:1px}
+.livedot.on{animation:lvpulse 1.2s infinite}
+@keyframes lvpulse{50%{opacity:.25}}
+.liveopts{display:grid;gap:10px;margin:10px 0 4px}
+.livepanel{border-color:rgba(255,59,48,.5)}
+.lv-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.lv-head b{font:600 16px Sora,sans-serif}
+.lv-tools{display:flex;gap:8px}
+.lv-status{margin:8px 0 2px;font-weight:600}
+.lv-step{margin:0 0 10px}
+.lv-clips{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.lv-clip{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--panel2);display:grid}
+.lv-clip video{width:100%;aspect-ratio:9/16;background:#000;display:block;object-fit:contain}
+.lv-clip .meta{padding:8px;display:grid;gap:4px;font-size:12px}
+.lv-clip .meta b{font-size:13px;line-height:1.25}
+.lv-clip .meta a{color:var(--cyan);font-weight:600}
+.lv-empty{color:var(--muted);font-size:13px;border:1px dashed var(--line);border-radius:10px;padding:18px;text-align:center}

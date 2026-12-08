@@ -282,6 +282,13 @@ def check_video(path, want_dur, W, H, want_audio):
     return hard, soft
 
 
+def source_silent(src, start, dur):
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", src, "-vn",
+                        "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True)
+    m = re.search(r"max_volume:\s*(-?[\d.]+|-inf) dB", r.stderr)
+    return bool(m) and (m.group(1) == "-inf" or float(m.group(1)) < -45)
+
+
 def probe_duration(path):
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
                        capture_output=True, text=True)
@@ -1244,7 +1251,8 @@ def main():
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             raise ClipFailed(f"ffmpeg failed on clip {i}:\n{r.stderr[-1500:]}")
-        return out, dur, audio_cache[src]
+        # a source with no sound of its own (AI clips, screen recordings) is fine silent
+        return out, dur, audio_cache[src] and not source_silent(src, start, dur)
 
     try:
         for i, c in enumerate(clips, 1):

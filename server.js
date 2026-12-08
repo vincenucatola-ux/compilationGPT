@@ -111,6 +111,7 @@ async function upload(req, res) {
   const id = newId(name), file = mediaPath(id);
   await new Promise((ok, bad) => { const w = fs.createWriteStream(file); req.pipe(w); w.on('finish', ok); w.on('error', bad); req.on('error', bad); });
   const out = { localId: id, localPath: file, mimeType: mime };
+  if (req.headers['x-bg']) return res.status(200).json(out);   // a split-screen bottom video: nothing for the AI to watch
   if (demo) return res.status(200).json({ ...out, demo: true, fileUri: `demo://${name}` });
   try { Object.assign(out, await toGemini(file, mime, name, key)); }
   catch (e) { out.geminiError = e.message; }  // Whisper and rendering still work without Gemini
@@ -134,6 +135,7 @@ function startFetch(req, res, body) {
     '-o', path.join(MEDIA, `${base}-%(id)s.%(ext)s`), '--print', 'after_move:FILE\t%(filepath)s\t%(duration)s\t%(title)s'];
   const from = Number(body.start), to = Number(body.end);
   if (isFinite(from) && isFinite(to) && to > from) { args.push('--download-sections', `*${from}-${to}`); job.offset = from; }
+  else if (body.bg) { args[args.indexOf('-f') + 1] = 'bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b'; args.push('--download-sections', '*0-900'); }  // split-screen bottom video: 15 min is plenty, it loops
   if (process.env.YTDLP_COOKIES_BROWSER) args.push('--cookies-from-browser', process.env.YTDLP_COOKIES_BROWSER);
   args.push('--', u.href);
   const p = spawn(PY, args, { cwd: MEDIA });
@@ -161,6 +163,7 @@ function startFetch(req, res, body) {
       return;
     }
     job.pct = 100;
+    if (body.bg) { job.status = 'ready'; return; }
     if (demo) { job.fileUri = `demo://${job.localId}`; job.status = 'ready'; return; }
     job.status = 'gemini';
     try { Object.assign(job, await toGemini(job.localPath, mimeOf(job.localPath), job.title, key)); }

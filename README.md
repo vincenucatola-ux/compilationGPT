@@ -65,6 +65,16 @@ Pick **● Live**, paste a live stream link (Twitch, YouTube Live, Kick and othe
 - **Stop** ends the recording, checks the last stretch, and finishes any clips still being made. **Download all** saves every clip.
 - Needs the Mac app running (ffmpeg and yt-dlp). On the website, Live hands the job to the app on your Mac, just like Download does. Sessions stop by themselves after 8 hours.
 
+## Split screen
+
+Your clip on top, a looping video underneath (Minecraft parkour, Subway Surfers, satisfying clips), and the subtitles on the line between them, in 9:16. Tap the **Split screen** template or turn on the **Split screen** panel.
+- **Bottom video:** paste a link (YouTube, TikTok…) or upload a file. The app keeps it, so it's still there next time.
+- **Top video size:** 45–60% of the screen. Smart crop and the Frame editor frame the top part.
+- **Bottom video sound:** off, quiet or medium.
+- It starts at a random spot in the bottom video and keeps going from clip to clip, looping if it runs out, so no two exports look the same.
+- The phone preview shows both videos and the subtitles in place. Works with Download and Live clipping.
+- Use gameplay you have the rights to: your own recordings, or videos made free to use.
+
 ## Templates
 
 The chips at the top set everything in one tap: shape, length, captions, titles and what to look for.

@@ -99,6 +99,11 @@
           <div id="yt"></div>
           <video id="vid" playsinline hidden></video>
         </div>
+        <div id="bgWin" class="win bgwin" hidden>
+          <video id="bgVid" muted loop playsinline hidden></video>
+          <iframe id="bgYt" title="Bottom video" allow="autoplay" hidden></iframe>
+          <div id="bgNone" class="bgnone" hidden>Bottom video<br><small>preview in the app</small></div>
+        </div>
         <div id="faceWin" class="win facewin" hidden>
           <div id="ytm"></div>
           <canvas id="faceCanvas" hidden></canvas>
@@ -291,6 +296,34 @@
         </div>
         <label class="check"><input id="vertPreview" type="checkbox"> Show the vertical preview in the player</label>
         <p class="muted small">Adjust boxes: drag a box on the player to move it, drag its corner to resize. The facecam box fills the top; the gameplay box fills the bottom. Renders in 9:16 while this is on.</p>
+      </div>
+    </div>
+
+    <div class="panel" id="splitPanel" hidden>
+      <div class="listhead">
+        <h2>Split screen</h2>
+        <label class="switch"><input id="splitOn" type="checkbox" role="switch"><span class="knob" aria-hidden="true"></span><span id="splitOnLabel">Off</span></label>
+      </div>
+      <p id="splitOffNote" class="muted small">Optional. Your clip on top, a looping video underneath (Minecraft parkour, Subway Surfers, satisfying clips), and the subtitles on the line between them. Made in 9:16.</p>
+      <div id="splitBody" hidden>
+        <div id="bgNow" class="bgnow"></div>
+        <form id="bgLink" class="row">
+          <input id="bgUrl" type="url" placeholder="Link to the bottom video (YouTube, TikTok…)" autocomplete="off" aria-label="Bottom video link">
+          <button type="submit">Use</button>
+        </form>
+        <label class="drop sm">
+          <input id="bgFileIn" type="file" accept="video/*" hidden>
+          <span><b>Or upload a video</b> for the bottom</span>
+        </label>
+        <div class="grid2">
+          <label>Top video size
+            <select id="splitShare"><option value="0.45">45%</option><option value="0.5">Half</option><option value="0.55">55%</option><option value="0.6">60%</option></select>
+          </label>
+          <label>Bottom video sound
+            <select id="splitVol"><option value="0">Off</option><option value="0.15">Quiet</option><option value="0.35">Medium</option></select>
+          </label>
+        </div>
+        <p class="muted small">Subtitles go on the line between the videos. The bottom video starts at a random spot and loops, so no two exports look the same. Use gameplay you have the rights to: your own recordings, or videos made free to use.</p>
       </div>
     </div>
 

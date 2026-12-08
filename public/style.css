@@ -161,6 +161,7 @@ label input,label select{margin-top:4px;color:var(--ink)}
 
 .stage{container-type:inline-size}
 .sub{position:absolute;left:50%;transform:translateX(-50%);width:86%;text-align:center;pointer-events:none;font-size:calc(var(--k,1) * 4cqw);line-height:1.12;z-index:2}
+.stage.vert .sub{font-size:calc(var(--k,1) * 7.1cqw)}
 .sub.lower{bottom:16%}.sub.bottom{bottom:5%}.sub.center{top:50%;transform:translate(-50%,-50%)}
 .sub.pop{animation:pop .14s ease-out}
 @keyframes pop{from{transform:translateX(-50%) scale(.82)}to{transform:translateX(-50%) scale(1)}}
@@ -336,3 +337,15 @@ details.adv summary{cursor:pointer;color:var(--muted);font-size:13px}
 .lv-clip .meta b{font-size:13px;line-height:1.25}
 .lv-clip .meta a{color:var(--cyan);font-weight:600}
 .lv-empty{color:var(--muted);font-size:13px;border:1px dashed var(--line);border-radius:10px;padding:18px;text-align:center}
+
+/* split screen */
+.stage.vert .bgwin{inset:auto;left:0;right:0;background:#000;z-index:1}
+.stage.vert .bgwin video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
+.stage.vert .bgwin iframe{position:absolute;inset:auto;pointer-events:none;max-width:none}
+.bgnone{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#8a8f98;font-size:13px;background:repeating-linear-gradient(45deg,#121417 0 12px,#171a1e 12px 24px)}
+.sub.seam{transform:translate(-50%,-50%);z-index:3}
+.sub.seam.pop{animation:popc .14s ease-out}
+.bgnow{margin:2px 0 10px;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bgnow .err{color:#ff8a80}
+#splitBody .row{margin-bottom:8px}
+.drop.sm{padding:9px;margin:0 0 10px}

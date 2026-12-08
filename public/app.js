@@ -21,7 +21,7 @@ const parseTime = v => {
 // ---------- persistent settings (this browser only) ----------
 const DEFAULTS = { maxClips: 10, minLen: 8, maxLen: 40, detail: 'standard', order: 'chrono', titles: true, apiKey: '', model: '', aspect: '9:16', fit: 'smart', phoneView: true, separate: true, burnTitles: true,
   subsOn: false, subEngine: 'auto', dlMode: 'separate', rankTitle: '', rankN: 6, rankLen: 'short', rankOrder: 'countdown', liveEvery: 120, liveMin: 6, template: '', subStyle: 'gaming', subPos: 'lower', subSize: 'm', accessCode: '',
-  mode: 'moments', target: 180, picsOn: false, picStyle: 'cartoon', picMax: 3, layoutOn: false, faceShare: 0.35, vertPreview: true };
+  mode: 'moments', target: 180, picsOn: false, picStyle: 'cartoon', picMax: 3, layoutOn: false, faceShare: 0.35, vertPreview: true, splitOn: false, splitShare: 0.5, splitVol: 0, bg: null };
 
 // Subtitle looks. Keep in sync with STYLES in render.py and .cs-* in style.css.
 const SUB_STYLES = {
@@ -210,9 +210,11 @@ async function importProject(p) {
   const r = p.render || {};
   Object.assign(settings, {
     aspect: r.aspect || settings.aspect, fit: r.fit || settings.fit, burnTitles: r.titles ?? settings.burnTitles,
-    subsOn: !!r.subtitles?.enabled, subStyle: r.subtitles?.style || settings.subStyle, subPos: r.subtitles?.position || settings.subPos, subSize: r.subtitles?.size || settings.subSize,
+    subsOn: !!r.subtitles?.enabled, subStyle: r.subtitles?.style || settings.subStyle, subPos: ['lower', 'center', 'bottom'].includes(r.subtitles?.position) ? r.subtitles.position : settings.subPos, subSize: r.subtitles?.size || settings.subSize,
     layoutOn: !!r.layout?.enabled, faceShare: Number(r.layout?.faceShare || settings.faceShare), picsOn: state.clips.some(c => c.pics.length) || settings.picsOn,
+    splitOn: !!r.split?.enabled, splitShare: Number(r.split?.share) || settings.splitShare, splitVol: Number(r.split?.volume) || 0,
   });
+  if (r.split?.bg) { settings.bg = { ...r.split.bg }; delete settings.bg.status; state.bgFile = null; }
   save(); syncInputs(); updateMode(); renderMode();
   renderAll(); refreshSub();
   toast(`Opened ${state.clips.length} clip${state.clips.length === 1 ? '' : 's'}.${later.length ? ' Downloading the linked videos again…' : ''}`);
@@ -241,7 +243,8 @@ function handoff(build, mode) {
   const send = () => {
     if (sent || !ready || !project) return;
     sent = true;
-    w.postMessage(mode === 'live' ? { cgpt: 'live', live: project } : { cgpt: 'project', project, mode, name: slugName(state.lastPrompt) }, APP_URL);
+    const bgFile = splitOn() && state.bgFile ? state.bgFile : null;   // an uploaded bottom video goes along with the clips
+    w.postMessage(mode === 'live' ? { cgpt: 'live', live: project, bgFile } : { cgpt: 'project', project, mode, name: slugName(state.lastPrompt), bgFile }, APP_URL);
     $('#dlBar').style.width = '100%';
     step.textContent = 'Sent to the app. Your videos are being made in the CompilationGPT tab and will land in your Downloads.';
     if (mode === 'live') { $('#lvStatus').textContent = 'Sent. The CompilationGPT tab is recording the stream and clipping it.'; $('#lvStep').textContent = 'Watch the clips come in there. Keep that tab and the app open while the stream runs.'; }
@@ -266,6 +269,10 @@ function listenForHandoff() {
   const allowed = state.cfg.handoffOrigins || [];
   window.addEventListener('message', async e => {
     if (!allowed.includes(e.origin)) return;
+    if (e.data?.bgFile instanceof Blob) {   // the bottom video for a split screen, uploaded on the website
+      const sp = (e.data.live || e.data.project)?.render?.split;
+      try { const r = await uploadBg(e.data.bgFile); if (sp?.bg) Object.assign(sp.bg, r); } catch (err) { toast(`Couldn't take the bottom video: ${err.message}`, { err: true }); }
+    }
     if (e.data?.cgpt === 'live') {   // the website asked this app to clip a live stream
       history.replaceState(null, '', location.pathname);
       settings.mode = 'live'; save(); renderMode(); updateButtons();
@@ -594,15 +601,16 @@ function finishCondense(found, prompt, errors, demo) {
 function setProg(f, text) { $('#progBar').style.width = `${Math.round(f * 100)}%`; $('#progText').textContent = text; }
 
 // ---------- templates: one tap sets the format, crop, subtitles and clip length ----------
-const TPL_KEYS = ['aspect', 'fit', 'subsOn', 'subStyle', 'subPos', 'subSize', 'burnTitles', 'minLen', 'maxLen', 'layoutOn'];
+const TPL_KEYS = ['aspect', 'fit', 'subsOn', 'subStyle', 'subPos', 'subSize', 'burnTitles', 'minLen', 'maxLen', 'layoutOn', 'splitOn'];
 const BUILT_IN_TEMPLATES = [
-  { id: 'tiktok', name: 'TikTok Gaming', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'gaming', subPos: 'lower', subSize: 'm', burnTitles: true, minLen: 8, maxLen: 30, layoutOn: false } },
-  { id: 'podcast', name: 'Podcast', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'doc', subPos: 'lower', subSize: 'm', burnTitles: false, minLen: 20, maxLen: 60, layoutOn: false } },
-  { id: 'sports', name: 'Sports', s: { aspect: '9:16', fit: 'smart', subsOn: false, subStyle: 'sports', subPos: 'lower', subSize: 'm', burnTitles: true, minLen: 6, maxLen: 25, layoutOn: false } },
-  { id: 'irl', name: 'IRL Stream', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'irl', subPos: 'lower', subSize: 'm', burnTitles: true, minLen: 8, maxLen: 35, layoutOn: false } },
-  { id: 'streamer', name: 'Streamer facecam', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'gaming', subPos: 'center', subSize: 'm', burnTitles: true, minLen: 8, maxLen: 30, layoutOn: true } },
-  { id: 'scary', name: 'Scary', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'horror', subPos: 'center', subSize: 'l', burnTitles: true, minLen: 8, maxLen: 30, layoutOn: false } },
-  { id: 'youtube', name: 'YouTube 16:9', s: { aspect: '16:9', fit: 'blur', subsOn: false, subStyle: 'doc', subPos: 'bottom', subSize: 'm', burnTitles: true, minLen: 10, maxLen: 60, layoutOn: false } },
+  { id: 'tiktok', name: 'TikTok Gaming', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'gaming', subPos: 'lower', subSize: 'm', burnTitles: true, minLen: 8, maxLen: 30, layoutOn: false, splitOn: false } },
+  { id: 'podcast', name: 'Podcast', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'doc', subPos: 'lower', subSize: 'm', burnTitles: false, minLen: 20, maxLen: 60, layoutOn: false, splitOn: false } },
+  { id: 'sports', name: 'Sports', s: { aspect: '9:16', fit: 'smart', subsOn: false, subStyle: 'sports', subPos: 'lower', subSize: 'm', burnTitles: true, minLen: 6, maxLen: 25, layoutOn: false, splitOn: false } },
+  { id: 'irl', name: 'IRL Stream', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'irl', subPos: 'lower', subSize: 'm', burnTitles: true, minLen: 8, maxLen: 35, layoutOn: false, splitOn: false } },
+  { id: 'streamer', name: 'Streamer facecam', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'gaming', subPos: 'center', subSize: 'm', burnTitles: true, minLen: 8, maxLen: 30, layoutOn: true, splitOn: false } },
+  { id: 'scary', name: 'Scary', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'horror', subPos: 'center', subSize: 'l', burnTitles: true, minLen: 8, maxLen: 30, layoutOn: false, splitOn: false } },
+  { id: 'split', name: 'Split screen', s: { aspect: '9:16', fit: 'smart', subsOn: true, subStyle: 'gaming', subPos: 'center', subSize: 'm', burnTitles: false, minLen: 8, maxLen: 30, layoutOn: false, splitOn: true } },
+  { id: 'youtube', name: 'YouTube 16:9', s: { aspect: '16:9', fit: 'blur', subsOn: false, subStyle: 'doc', subPos: 'bottom', subSize: 'm', burnTitles: true, minLen: 10, maxLen: 60, layoutOn: false, splitOn: false } },
 ];
 const loadCustomTpl = () => { try { return JSON.parse(localStorage.getItem('cgpt.templates') || '[]'); } catch { return []; } };
 const saveCustomTpl = list => { try { localStorage.setItem('cgpt.templates', JSON.stringify(list)); } catch {} };
@@ -613,7 +621,7 @@ function renderTemplates() {
 }
 function applyTemplate(t) {
   Object.assign(settings, t.s, { template: t.id }); save(); syncInputs(); updateMode(); renderMode(); renderAll(); refreshSub?.();
-  toast(`Template "${t.name}": ${t.s.aspect}${t.s.fit === 'smart' ? ', smart crop' : ''}${t.s.subsOn ? `, ${t.s.subStyle} subtitles` : ''}${t.s.layoutOn ? ', facecam on top' : ''}.`);
+  toast(`Template "${t.name}": ${t.s.aspect}${t.s.fit === 'smart' ? ', smart crop' : ''}${t.s.subsOn ? `, ${t.s.subStyle} subtitles` : ''}${t.s.layoutOn ? ', facecam on top' : ''}${t.s.splitOn ? ', split screen' + (settings.bg ? '' : ' (add a bottom video under Split screen)') : ''}.`);
   renderTemplates();
 }
 $('#tplList').addEventListener('click', e => {
@@ -643,6 +651,7 @@ function liveRequest() {
 async function startLive() {
   const req = liveRequest();
   if (!/^https?:\/\/\S+/.test(req.url)) { $('#liveUrl').focus(); return toast('Paste the live stream\'s link (YouTube or Twitch).', { err: true }); }
+  if (settings.splitOn && !settings.bg) return toast('Add the bottom video for the split screen first, or turn Split screen off.', { err: true, ms: 8000 });
   if (!state.cfg.live) {
     if (state.cfg.uploads) return toast('Live clipping needs yt-dlp and ffmpeg on this computer. Double-click Setup Mac, then restart the app.', { err: true, ms: 9000 });
     // the website can't record streams: the app on this computer does it
@@ -1154,7 +1163,8 @@ function updateSub(p) {
   subKey = key;
   if (!line) { el.hidden = true; return; }
   const st = SUB_STYLES[settings.subStyle] || SUB_STYLES.gaming;
-  el.className = `sub ${settings.subPos}${st.pop ? ' pop' : ''}`;
+  el.className = `sub ${splitOn() ? 'seam' : settings.subPos}${st.pop ? ' pop' : ''}`;
+  el.style.top = splitOn() ? `${(Number(settings.splitShare) || 0.5) * 100}%` : '';
   el.style.setProperty('--k', SUB_SIZE[settings.subSize] || 1);
   el.innerHTML = `<span class="cs cs-${settings.subStyle}">${capHtml(line.text)}</span>`;
   el.hidden = false;
@@ -1293,6 +1303,7 @@ function updatePic(p) {
 function positionPic() {
   const el = $('#pic');
   if (!$('#stage').classList.contains('vert')) { el.style.top = '40%'; return; }
+  if (splitOn()) { el.style.top = `${(Number(settings.splitShare) || 0.5) * 45}%`; return; }
   const share = Number(settings.faceShare) || 0.35;
   el.style.top = `${(share + (1 - share) * 0.27) * 100}%`; // upper gameplay area, clear of the subtitles
 }
@@ -1380,12 +1391,128 @@ $('#boxes').addEventListener('pointerdown', e => {
   el.addEventListener('pointermove', move); el.addEventListener('pointerup', up);
 });
 
+// ---------- split screen: the clip on top, a looping video underneath (Minecraft parkour, Subway Surfers...) ----------
+// settings.bg = { title, url?, videoId?, localPath?, fileName?, status? }   state.bgFile = a File picked on the website (not saved)
+function splitOn() { return !!settings.splitOn; }
+function bgExport() {
+  const b = settings.bg; if (!b) return null;
+  return { title: b.title || '', url: b.url || null, localPath: b.localPath || null, fileName: b.fileName || null };
+}
+bind('splitOn', 'splitOn'); bind('splitShare', 'splitShare', 1); bind('splitVol', 'splitVol', 1);
+$('#splitOn').addEventListener('change', () => {
+  if (settings.splitOn && settings.layoutOn) { settings.layoutOn = false; state.editBoxes = false; save(); syncInputs(); toast('Split screen is on, so the streamer layout is off (one or the other).'); }
+  if (settings.splitOn && !settings.bg) setTimeout(() => $('#bgUrl').focus(), 50);
+  subKey = ''; picKey = ''; renderAll(); refreshSub();
+});
+$('#layoutOn').addEventListener('change', () => { if (settings.layoutOn && settings.splitOn) { settings.splitOn = false; save(); syncInputs(); renderAll(); } });
+$('#splitShare').addEventListener('change', () => { subKey = ''; applyVert(); refreshSub(); positionPic(); });
+function renderSplitPanel() {
+  $('#splitPanel').hidden = !state.clips.length && !settings.splitOn;
+  $('#splitOn').checked = settings.splitOn;
+  $('#splitOnLabel').textContent = settings.splitOn ? 'On' : 'Off';
+  $('#splitOffNote').hidden = settings.splitOn;
+  $('#splitBody').hidden = !settings.splitOn;
+  $('#subPos').disabled = settings.splitOn;
+  $('#subPos').title = settings.splitOn ? 'In a split screen the subtitles sit between the two videos' : '';
+  const b = settings.bg, el = $('#bgNow');
+  if (!b) { el.innerHTML = '<span class="muted small">No bottom video yet. Paste a link or upload one.</span>'; return; }
+  const st = b.status === 'downloading' ? ` · downloading ${b.pct || 0}%` : b.status === 'uploading' ? ` · uploading ${b.pct || 0}%` : b.status === 'error' ? ` · <span class="err">${esc(b.err || 'failed')}</span>` : '';
+  const note = !b.localPath && !state.bgFile && b.url && !state.cfg.uploads ? '<span class="muted small"> · the app on your computer fetches it when it makes the videos</span>' : '';
+  el.innerHTML = `<span class="bgname">Bottom: <b>${esc(b.title || b.url || 'video')}</b>${st}${note}</span> <button type="button" class="ghost sm" id="bgClear">Remove</button>`;
+  $('#bgClear').onclick = () => { settings.bg = null; state.bgFile = null; save(); renderSplitPanel(); applyVert(); };
+}
+const ytIdOf = u => { try { return ytId(u); } catch { return null; } };
+$('#bgLink').addEventListener('submit', async e => {
+  e.preventDefault();
+  let u; try { u = new URL($('#bgUrl').value.trim()); } catch {}
+  if (!u || !/^https?:$/.test(u.protocol)) return toast('Paste the full link to the bottom video.', { err: true });
+  $('#bgUrl').value = ''; state.bgFile = null;
+  const vidId = ytIdOf(u.href);
+  settings.bg = { url: u.href, title: vidId ? 'YouTube video' : u.hostname.replace(/^www\./, ''), videoId: vidId || null };
+  if (!settings.splitOn) { settings.splitOn = true; syncInputs(); }
+  save(); renderAll();
+  if (!state.cfg.links) return;   // the website: the app on your computer fetches it when it makes the videos
+  // the app: download it once (15 minutes is plenty, it loops) so previews and every export use the same file
+  const b = settings.bg; b.status = 'downloading'; b.pct = 0; renderSplitPanel();
+  try {
+    const { job } = await api('/api/fetch', { url: b.url, bg: true });
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      const j = await (await fetch(`/api/fetch?job=${encodeURIComponent(job)}`, { headers: authHeaders() })).json().catch(() => ({}));
+      if (settings.bg !== b) return;
+      b.pct = j.pct || 0; if (j.title) b.title = j.title;
+      if (j.status === 'error') throw new Error(j.error || 'Download failed');
+      if (j.status === 'ready') { Object.assign(b, { localPath: j.localPath, fileName: j.localId }); delete b.status; break; }
+      renderSplitPanel();
+    }
+    toast('Bottom video ready.');
+  } catch (err) { b.status = 'error'; b.err = err.message; }
+  save(); renderSplitPanel(); applyVert();
+});
+async function uploadBg(file, onPct) {
+  return new Promise((ok, bad) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/upload');
+    xhr.setRequestHeader('Content-Type', file.type || 'video/mp4');
+    xhr.setRequestHeader('x-file-name', encodeURIComponent(file.name || 'bottom.mp4'));
+    xhr.setRequestHeader('x-bg', '1');
+    for (const [k, v] of Object.entries(authHeaders())) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = e => { if (e.lengthComputable && onPct) onPct(Math.round((e.loaded / e.total) * 100)); };
+    xhr.onload = () => { let r = {}; try { r = JSON.parse(xhr.responseText); } catch {} xhr.status === 200 && r.localPath ? ok({ localPath: r.localPath, fileName: r.localId }) : bad(new Error(r.error || 'Upload failed')); };
+    xhr.onerror = () => bad(new Error('Upload failed (connection)'));
+    xhr.send(file);
+  });
+}
+$('#bgFileIn').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  if (!f.type.startsWith('video/') && !/\.(mp4|mov|mkv|webm|m4v)$/i.test(f.name)) return toast(`${f.name} isn't a video file.`, { err: true });
+  if (state.bgObj) URL.revokeObjectURL(state.bgObj);
+  state.bgFile = f; state.bgObj = URL.createObjectURL(f);
+  settings.bg = { title: f.name, fileName: f.name };
+  if (!settings.splitOn) { settings.splitOn = true; syncInputs(); }
+  save(); renderAll();
+  if (!state.cfg.uploads) return;   // the website keeps the file and hands it to the app with the clips
+  const b = settings.bg; b.status = 'uploading'; b.pct = 0; renderSplitPanel();
+  try { Object.assign(b, await uploadBg(f, pct => { b.pct = pct; renderSplitPanel(); })); delete b.status; state.bgFile = null; }
+  catch (err) { b.status = 'error'; b.err = err.message; }
+  save(); renderSplitPanel(); applyVert();
+});
+// the bottom half of the phone preview
+function bgUrl() {
+  const b = settings.bg; if (!b) return null;
+  if (state.bgFile && state.bgObj) return state.bgObj;
+  if (b.localPath && state.cfg.uploads) return `/media/${encodeURIComponent(b.localPath.split(/[\\/]/).pop())}`;
+  return null;
+}
+function placeBg(ph) {
+  const win = $('#bgWin'), v = $('#bgVid'), fr = $('#bgYt');
+  const on = ph && splitOn() && !!settings.bg;
+  win.hidden = !on;
+  if (!on) { try { v.pause(); } catch {} if (fr.dataset.src) { fr.dataset.src = ''; fr.src = 'about:blank'; } return; }
+  const st = $('#stage'), W = st.clientWidth, H = st.clientHeight, top = Math.round(H * (Number(settings.splitShare) || 0.5));
+  Object.assign(win.style, { top: `${top}px`, height: `${H - top}px` });
+  const url = bgUrl(), vidId = !url && (settings.bg.videoId || ytIdOf(settings.bg.url || ''));
+  v.hidden = !url; fr.hidden = !vidId;
+  $('#bgNone').hidden = !!(url || vidId);
+  if (url) {
+    if (v.dataset.src !== url) { v.dataset.src = url; v.src = url; v.addEventListener('loadedmetadata', () => { try { v.currentTime = Math.random() * Math.max(0, v.duration - 30); } catch {} }, { once: true }); }
+    v.play().catch(() => {});
+  } else if (vidId) {
+    const src = `https://www.youtube-nocookie.com/embed/${vidId}?autoplay=1&mute=1&controls=0&loop=1&playlist=${vidId}&playsinline=1&modestbranding=1&rel=0`;
+    if (fr.dataset.src !== src) { fr.dataset.src = src; fr.src = src; }
+    cover(fr, { x: 0, y: 0, w: 1, h: 1 }, W, H - top, 16 / 9);
+  }
+}
+
 // the live 9:16 preview: gameplay crop at the bottom (the real player), facecam crop on top
 let ytm = null, ytmReady = false, ytmVid = '', faceLoop = 0;
 // ---------- reframing: where the vertical window sits in each clip ----------
 // clip.frame = { mode: 'crop' | 'fit', zoom: 1-2.5, keys: [{ t: seconds into clip, x: 0-1, y: 0-1 }], auto: true if the AI placed it }
 let frameLoop = 0;
-const outAspect = () => { const a = settings.layoutOn ? '9:16' : settings.aspect; return a === '9:16' ? 9 / 16 : a === '1:1' ? 1 : 16 / 9; };
+const outAspect = () => { const a = settings.layoutOn || splitOn() ? '9:16' : settings.aspect; return a === '9:16' ? 9 / 16 : a === '1:1' ? 1 : 16 / 9; };
+// the shape of the clip's own window: the whole screen, or just the top part in a split screen
+const cropAspect = () => splitOn() ? (9 / 16) / (Number(settings.splitShare) || 0.5) : outAspect();
 const srcAspect = src => (src?.kind === 'file' && vid.videoWidth && state.cur?.src === src ? vid.videoWidth / vid.videoHeight : src?.aspect || 16 / 9);
 function phoneOn() {
   return !!(settings.phoneView && outAspect() < 1 && state.cur?.clip && !(settings.layoutOn && state.cur.src?.layout?.face));
@@ -1401,7 +1528,7 @@ function frameAt(c, t) {
 }
 // the window as fractions of the full shot (same maths as render.py)
 function frameBox(c, t, sa) {
-  const z = Math.max(1, Math.min(2.5, c.frame?.zoom || 1)), oa = outAspect();
+  const z = Math.max(1, Math.min(2.5, c.frame?.zoom || 1)), oa = cropAspect();
   let h = 1 / z, w = (h * oa) / sa;
   if (w > 1) { w = 1 / z; h = (w * sa) / oa; }
   const p = frameAt(c, t);
@@ -1409,7 +1536,8 @@ function frameBox(c, t, sa) {
 }
 function applyFrameView() {
   const cur = state.cur; if (!cur?.clip || !phoneOn()) return;
-  const st = $('#stage'), W = st.clientWidth, H = st.clientHeight, main = cur.src.kind === 'file' ? vid : $('#yt'), sa = srcAspect(cur.src);
+  const st = $('#stage'), W = st.clientWidth, main = cur.src.kind === 'file' ? vid : $('#yt'), sa = srcAspect(cur.src);
+  const H = splitOn() ? Math.round(st.clientHeight * (Number(settings.splitShare) || 0.5)) : st.clientHeight;
   const p = currentPos(), tc = p ? Math.max(0, p.t - cur.clip.start) : 0;
   if (cur.clip.frame?.mode === 'fit') { // whole shot, centred (the export adds a blurred background)
     const h = W / sa; Object.assign(main.style, { width: `${W}px`, height: `${h}px`, left: '0px', top: `${(H - h) / 2}px` });
@@ -1534,7 +1662,7 @@ async function aiFrame(c) {
   const src = srcOf(c);
   const d = await api('/api/reframe', { source: srcBody(src), start: c.start, end: c.end, model: settings.model || undefined });
   const dur = c.end - c.start;
-  if (d.wide) { c.frame = { mode: 'fit', zoom: 1, keys: [{ t: 0, x: 0.5, y: 0.5 }], auto: true }; return; }
+  if (d.wide && !splitOn()) { c.frame = { mode: 'fit', zoom: 1, keys: [{ t: 0, x: 0.5, y: 0.5 }], auto: true }; return; }
   let pts = (d.points || []).filter(p => isFinite(p.t) && isFinite(p.x));
   if (!pts.length) { c.frame = { mode: 'crop', zoom: 1, keys: [{ t: 0, x: 0.5, y: 0.5 }], auto: true }; return; }
   // smooth out jitter (median of 3), then keep only the points where the movement changes
@@ -1584,8 +1712,9 @@ function applyVert() {
   st.style.aspectRatio = ph ? String(outAspect()) : '';
   fw.hidden = !on;
   const main = state.cur?.src?.kind === 'file' ? vid : $('#yt');
+  placeBg(ph);
   if (ph) {
-    Object.assign(gw.style, { top: '0px', height: '100%' });
+    Object.assign(gw.style, { top: '0px', height: splitOn() ? `${Math.round(st.clientHeight * (Number(settings.splitShare) || 0.5))}px` : '100%' });
     [$('#yt'), vid].forEach(el => el && el !== main && el.removeAttribute('style'));
     applyFrameView();
     if (!frameLoop) { const loop = () => { applyFrameView(); frameLoop = requestAnimationFrame(loop); }; frameLoop = requestAnimationFrame(loop); }
@@ -1660,9 +1789,10 @@ function exportData(list) {
   return {
     app: 'CompilationGPT', version: 1, created: new Date().toISOString(), prompt: state.lastPrompt,
     render: {
-      aspect: settings.layoutOn ? '9:16' : settings.aspect, fit: settings.fit, separate: settings.separate, titles: settings.burnTitles,
-      subtitles: { enabled: !!settings.subsOn && on.some(c => c.captions?.length), style: settings.subStyle, position: settings.subPos, size: settings.subSize },
-      layout: { enabled: !!settings.layoutOn, faceShare: Number(settings.faceShare) || 0.35 },
+      aspect: settings.layoutOn || splitOn() ? '9:16' : settings.aspect, fit: settings.fit, separate: settings.separate, titles: settings.burnTitles,
+      subtitles: { enabled: !!settings.subsOn && on.some(c => c.captions?.length), style: settings.subStyle, position: splitOn() ? 'seam' : settings.subPos, size: settings.subSize },
+      layout: { enabled: !!settings.layoutOn && !splitOn(), faceShare: Number(settings.faceShare) || 0.35 },
+      split: { enabled: splitOn(), share: Number(settings.splitShare) || 0.5, volume: Number(settings.splitVol) || 0, bg: bgExport() },
       ...(ranking ? { ranking } : {}),
     },
     sources: state.sources.filter(s => on.some(c => c.sourceId === s.id)).map(s => ({ id: s.id, kind: s.kind, title: s.title, url: s.url || null, fileName: s.fileName || null, localPath: s.localPath || null, duration: s.duration ? Math.round(s.duration) : null, layout: s.layout?.face ? { face: s.layout.face, game: s.layout.game || { x: 0, y: 0, w: 1, h: 1 } } : null })),
@@ -1679,8 +1809,8 @@ function renderExport() {
   const total = on.reduce((a, c) => a + (c.end - c.start), 0);
   $('#runtime').textContent = on.length ? `${on.length} clip${on.length > 1 ? 's' : ''} · ${fmt(total, true)} total` : '';
   if (!on.length) return;
-  $('#aspect').disabled = !!settings.layoutOn;
-  if (settings.layoutOn) $('#aspect').value = '9:16'; else $('#aspect').value = settings.aspect;
+  $('#aspect').disabled = !!settings.layoutOn || splitOn();
+  if (settings.layoutOn || splitOn()) $('#aspect').value = '9:16'; else $('#aspect').value = settings.aspect;
   const yts = [...new Set(on.map(c => c.sourceId))].map(srcOf).filter(s => s && s.kind === 'youtube');
   const maps = yts.map(s => ` --map ${s.id}="path/to/${s.id}.mp4"`).join('');
   $('#cmd').textContent = `python3 render.py clips.json${maps}`;
@@ -1744,6 +1874,8 @@ const mb = b => `${(b / 1048576).toFixed(b > 104857600 ? 0 : 1)} MB`;
 $('#dlGo').onclick = async () => {
   const picked = state.clips.filter(c => state.sel.has(c.id));
   if (!picked.length) return;
+  if (settings.splitOn && !settings.bg) { $('#splitPanel').scrollIntoView({ behavior: 'smooth', block: 'center' }); return toast('Add the bottom video for the split screen first (paste a link or upload one), or turn Split screen off.', { err: true, ms: 8000 }); }
+  if (settings.bg?.status === 'downloading' || settings.bg?.status === 'uploading') return toast('The bottom video is still loading. Try again in a moment.', { err: true });
   const single = settings.dlMode === 'single' || state.ranking;
   const files = $('#dlFiles'), prog = $('#dlProg');
   files.hidden = true; files.innerHTML = '';
@@ -1826,7 +1958,7 @@ function updateButtons() {
   go.textContent = lvm ? (lvOn ? 'Live clipping is running' : 'Start live clipping') : state.busy ? (cd ? 'Condensing…' : rkm ? 'Ranking…' : 'Finding moments…') : cd ? 'Condense video' : rkm ? (state.clips.length ? 'Rank again' : 'Find & rank the funniest') : state.clips.length ? 'Find moments again' : 'Find moments';
   if (lvm) go.disabled = !!lvOn;
 }
-function renderAll() { renderSources(); renderClips(); renderDl(); renderTimelines(); renderSubsPanel(); renderPicsPanel(); renderLayoutPanel(); renderExport(); updateNow(); updateButtons(); applyVert(); placeBoxes(); }
+function renderAll() { renderSources(); renderClips(); renderDl(); renderTimelines(); renderSubsPanel(); renderPicsPanel(); renderLayoutPanel(); renderSplitPanel(); renderExport(); updateNow(); updateButtons(); applyVert(); placeBoxes(); }
 
 loadConfig();
 renderMode();

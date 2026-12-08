@@ -11,7 +11,7 @@ Outputs (in ./out by default):
 Needs ffmpeg + ffprobe on your PATH. Python 3.8+, no packages.
 It only cuts files you already have on disk; it never downloads anything.
 """
-import argparse, base64, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, base64, json, os, random, re, shutil, subprocess, sys, tempfile
 
 SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080)}
 FONT_CANDIDATES = [
@@ -51,12 +51,12 @@ def ass_time(t):
     return f"{int(h)}:{int(m):02d}:{s:05.2f}"
 
 
-def write_ass(path, lines, W, H, aspect, style_key, position, size_key):
+def write_ass(path, lines, W, H, aspect, style_key, position, size_key, seam_y=None):
     st = STYLES.get(style_key, STYLES["gaming"])
     portrait = H > W
     scale = (W / 1080 if portrait else H / 1080) * SUB_SIZE.get(size_key, 1.0)
     size = round(st["size"] * scale)
-    if position == "center":
+    if position == "center" or seam_y is not None:
         align, mv = 5, 0
     elif position == "bottom":
         align, mv = 2, round(H * (0.10 if portrait else 0.05))
@@ -82,6 +82,8 @@ Style: Main,{st['font']},{size},{fill},{fill},{outline_col},{back_col},0,{st['it
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     anim = r"{\fad(40,0)\fscx80\fscy80\t(0,120,\fscx100\fscy100)}" if st["pop"] else r"{\fad(120,80)}"
+    if seam_y is not None:   # split screen: centred on the line between the two videos
+        anim = "{\\an5\\pos(" + f"{W // 2},{int(seam_y)}" + ")}" + anim
     out = []
     for l in lines:
         text = re.sub(r"[{}\\]", "", str(l.get("text", ""))).strip()
@@ -128,7 +130,8 @@ def stream_source(s):
     if not v or not v.get("url") or str(v.get("protocol", "https")).startswith(("m3u8", "http_dash_segments")):
         return None
     hdr = {**(info.get("http_headers") or {}), **(v.get("http_headers") or {})}
-    return {"v": v["url"], "a": a["url"] if a else None, "headers": "".join(f"{k}: {val}\r\n" for k, val in hdr.items())}
+    return {"v": v["url"], "a": a["url"] if a else None, "headers": "".join(f"{k}: {val}\r\n" for k, val in hdr.items()),
+            "dur": float(info.get("duration") or 0)}
 
 
 def fetch_piece(st, start, dur, out):
@@ -184,6 +187,43 @@ def download_source(s):
         print(f"  (couldn't download it: {str(e)[:200]})")
         return None
     return cached_source(s)
+
+
+def probe_duration(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
+                       capture_output=True, text=True)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def background_video(bg, need, tmp, media_dir):
+    """The bottom video of a split screen (Minecraft parkour, Subway Surfers...) as a local file: (path, seconds)."""
+    p = bg.get("localPath")
+    if not (p and os.path.isfile(p)) and bg.get("fileName"):
+        for d in (media_dir, MEDIA_DIR):
+            q = os.path.join(d, os.path.basename(str(bg["fileName"])))
+            if os.path.isfile(q):
+                p = q
+                break
+    if (not p or not os.path.isfile(p)) and bg.get("url"):
+        s = {"id": "bottom video", "url": bg["url"], "title": bg.get("title", "")}
+        p = cached_source(s)
+        if not p:
+            st = stream_source(s)
+            if st:   # only the seconds these clips need, from a random spot so every video looks different
+                total = st.get("dur") or 0
+                start = random.uniform(0, total - need - 5) if total > need + 10 else 0
+                out = os.path.join(tmp, "bottom.mp4")
+                print(f"  Fetching {need:.0f}s of the bottom video...", flush=True)
+                if fetch_piece(st, start, need + 2, out):
+                    p = out
+            if not p:
+                p = download_source(s)
+    if not p or not os.path.isfile(p):
+        return None, 0.0
+    return p, probe_duration(p)
 
 
 def speech_spans(src, start, dur):
@@ -649,7 +689,7 @@ def ranking_pngs(tmp, i, W, H, L, labels, current):
     return fb, ft
 
 
-def sub_overlays(tmp, i, lines, W, H, style_key, position, size_key, dur):
+def sub_overlays(tmp, i, lines, W, H, style_key, position, size_key, dur, seam_y=None):
     """Subtitle lines as PNG overlays: [{file, x, y, start, end, fin, fout}]."""
     st = STYLES.get(style_key, STYLES["gaming"])
     portrait = H > W
@@ -661,7 +701,9 @@ def sub_overlays(tmp, i, lines, W, H, style_key, position, size_key, dur):
             continue
         f = os.path.join(tmp, f"sub{i}_{k}.png")
         w, h = text_png(f, l["text"], W, H, st, scale)
-        if position == "center":
+        if seam_y is not None:
+            y = seam_y - h / 2
+        elif position == "center":
             y = (H - h) / 2
         elif position == "bottom":
             y = H - round(H * (0.10 if portrait else 0.05)) - h
@@ -708,9 +750,20 @@ def reframe_filter(frame, iw, ih, W, H, dur):
 
 
 def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=None, pics=(), audio_in="[1:a]", pic_in=2,
-                 overlays=(), ov_in=None, title_img=None, reframe=None):
+                 overlays=(), ov_in=None, title_img=None, reframe=None, split=None):
     fade = min(0.25, dur / 6)
-    if reframe and not stack:  # the clip's own frame (dragged in the app, or placed by the AI)
+    if split:  # the clip on top, the bottom video (parkour, Subway Surfers...) underneath, looping
+        TH, BH = split["th"], H - split["th"]
+        if reframe:
+            top = f"[0:v]{reframe}"
+        elif fit == "blur":
+            top = (f"[0:v]split=2[ta][tb];[ta]scale={W}:{TH}:force_original_aspect_ratio=increase,crop={W}:{TH},boxblur=20:2,"
+                   f"eq=brightness=-0.08[tg];[tb]scale={W}:{TH}:force_original_aspect_ratio=decrease[tf];[tg][tf]overlay=(W-w)/2:(H-h)/2,setsar=1")
+        else:
+            top = f"[0:v]scale={W}:{TH}:force_original_aspect_ratio=increase,crop={W}:{TH},setsar=1"
+        v = (f"{top},fps=30[tp];[{split['inp']}:v]scale={W}:{BH}:force_original_aspect_ratio=increase,crop={W}:{BH},setsar=1,fps=30[bt];"
+             f"[tp][bt]vstack=inputs=2")
+    elif reframe and not stack:  # the clip's own frame (dragged in the app, or placed by the AI)
         v = f"[0:v]{reframe}"
     elif stack:  # facecam crop on top, gameplay crop below, a thin dark seam between them
         FH, GH = stack["fh"], H - stack["fh"]
@@ -732,7 +785,9 @@ def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=
     # picture pop-ups: white border, quick fade in and out, centred over the action
     if pics:
         portrait = H > W
-        if stack:
+        if split:   # middle of the top video, clear of the subtitles on the seam
+            pw, ph, yc = int(W * 0.58), int(split["th"] * 0.5), int(split["th"] * 0.45)
+        elif stack:
             # upper part of the gameplay area, clear of lower-third subtitles
             pw, ph, yc = int(W * 0.58), int((H - stack["fh"]) * 0.33), int(stack["fh"] + (H - stack["fh"]) * 0.27)
         elif portrait:
@@ -766,7 +821,9 @@ def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=
         chain.append(f"subtitles=filename='{ff_path(ass_file)}':fontsdir='{ff_path(FONTS_DIR)}'")
     if title_file and font and not title_img:
         size = int(W * (0.055 if aspect == "9:16" else 0.04))
-        if stack:   # just under the seam, so it never covers the streamer's face
+        if split:   # top of the screen; the subtitles have the seam
+            y = "h*0.05"
+        elif stack:   # just under the seam, so it never covers the streamer's face
             y = str(stack["fh"] + 36)
         else:       # with subtitles on, titles move to the top so the two never overlap
             y = "h*0.12" if aspect == "9:16" else ("h*0.06" if ass_file else "h*0.80")
@@ -774,7 +831,12 @@ def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=
                      f":box=1:boxcolor=black@0.6:boxborderw={size // 3}:x=(w-text_w)/2:y={y}:enable='lt(t,2.8)'")
     chain.append(f"fade=t=in:st=0:d={fade:.2f},fade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f},format=yuv420p")
     v += f";{cur}" + ",".join(chain) + "[v]"
-    a = f"{audio_in}aresample=48000,afade=t=in:st=0:d={fade:.2f},afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}[a]"
+    a_fx = f"afade=t=in:st=0:d={fade:.2f},afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}[a]"
+    if split and split.get("vol"):   # the bottom video's own sound, quietly under the clip
+        a = (f"{audio_in}aresample=48000[ma];[{split['inp']}:a]aresample=48000,volume={split['vol']:.2f}[ba];"
+             f"[ma][ba]amix=inputs=2:duration=first:normalize=0," + a_fx)
+    else:
+        a = f"{audio_in}aresample=48000," + a_fx
     return v + ";" + a
 
 
@@ -813,6 +875,7 @@ def main():
     ap.add_argument("--sub-position", choices=["lower", "center", "bottom"])
     ap.add_argument("--sub-size", choices=["s", "m", "l"])
     ap.add_argument("--no-layout", action="store_true", help="ignore the streamer layout (facecam on top) set in the app")
+    ap.add_argument("--no-split", action="store_true", help="ignore the split screen (bottom video) set in the app")
     ap.add_argument("--no-pics", action="store_true", help="leave out the picture pop-ups")
     ap.add_argument("--no-sync", action="store_true", help="don't snap subtitles onto the voice (use the AI timing as is)")
     args = ap.parse_args()
@@ -830,9 +893,18 @@ def main():
     if layout_on and args.aspect and args.aspect != "9:16":
         print("  (--aspect overrides the streamer layout, which is 9:16 only; rendering without it)")
         layout_on = False
+    sp = opts.get("split") or {}
+    split_on = bool(sp.get("enabled")) and isinstance(sp.get("bg"), dict) and not args.no_split
+    if split_on and args.aspect and args.aspect != "9:16":
+        print("  (--aspect overrides the split screen, which is 9:16 only; rendering without it)")
+        split_on = False
+    if split_on:
+        layout_on = False   # one or the other
+    top_share = max(0.35, min(0.7, float(sp.get("share", 0.5) or 0.5)))
+    split_vol = max(0.0, min(1.0, float(sp.get("volume", 0) or 0)))
     face_share = max(0.2, min(0.5, float(lo.get("faceShare", 0.35) or 0.35)))
     layouts = {s["id"]: s.get("layout") for s in data.get("sources", []) if s.get("layout")}
-    aspect = "9:16" if layout_on else (args.aspect or opts.get("aspect", "16:9"))
+    aspect = "9:16" if (layout_on or split_on) else (args.aspect or opts.get("aspect", "16:9"))
     fit = args.fit or opts.get("fit", "blur")
     separate = opts.get("separate", True) if args.separate is None else args.separate
     if args.no_compilation:
@@ -921,7 +993,19 @@ def main():
     pics_total = 0
     preset, crf = ("veryfast", "21") if args.quality == "fast" else ("slow", "18")
     segs = []
-    print(f"\n  Rendering {len(clips)} clips at {W}x{H} ({aspect}, {'streamer layout' if layout_on else fit})" + (f", subtitles: {sub_style}" if subs else "") + "\n")
+    TH, bg_file, bg_dur, bg_pos, bg_audio = 0, None, 0.0, 0.0, False
+    if split_on:
+        need_s = sum(max(0.5, float(c["end"]) - float(c["start"])) for c in clips)
+        bg_file, bg_dur = background_video(sp["bg"], need_s, tmp, media_dir)
+        if not bg_file:
+            print("  (Couldn't get the bottom video, so these are made without the split screen.)")
+            split_on = False
+        else:
+            TH = even(H * top_share)
+            bg_audio = split_vol > 0 and has_audio(bg_file)
+            bg_pos = random.uniform(0, bg_dur - need_s) if bg_dur > need_s + 1 else 0.0
+    look = "split screen" if split_on else "streamer layout" if layout_on else fit
+    print(f"\n  Rendering {len(clips)} clips at {W}x{H} ({aspect}, {look})" + (f", subtitles: {sub_style}" if subs else "") + "\n")
     try:
         for i, c in enumerate(clips, 1):
             start, end = float(c["start"]), float(c["end"])
@@ -961,10 +1045,10 @@ def main():
                 sync_note = ""
             overlays = []
             if subs and c.get("captions") and img_subs:
-                overlays = sub_overlays(tmp, i, c["captions"], W, H, sub_style, sub_pos, sub_size, dur)
+                overlays = sub_overlays(tmp, i, c["captions"], W, H, sub_style, sub_pos, sub_size, dur, seam_y=TH if split_on else None)
             elif subs and c.get("captions"):
                 ass_file = os.path.join(tmp, f"s{i}.ass")
-                if not write_ass(ass_file, c["captions"], W, H, aspect, sub_style, sub_pos, sub_size):
+                if not write_ass(ass_file, c["captions"], W, H, aspect, sub_style, sub_pos, sub_size, seam_y=TH if split_on else None):
                     ass_file = None
             stack = None
             lay = layouts.get(c["sourceId"]) if layout_on else None
@@ -990,7 +1074,9 @@ def main():
                 tf_png = os.path.join(tmp, f"t{i}.png")
                 with open(title_file, encoding="utf-8") as tf:
                     tw, th = title_png(tf_png, tf.read(), font, W, aspect)
-                if stack:
+                if split_on:
+                    ty = int(H * 0.05)
+                elif stack:
                     ty = stack["fh"] + 36
                 elif aspect == "9:16":
                     ty = int(H * 0.12)
@@ -1012,7 +1098,7 @@ def main():
                     if src not in size_cache:
                         size_cache[src] = probe_size(src)
                     if size_cache[src]:
-                        refr = reframe_filter(fr, *size_cache[src], W, H, dur)
+                        refr = reframe_filter(fr, *size_cache[src], W, TH if split_on else H, dur)
             out = os.path.join(tmp, f"seg_{i:03d}.mp4")
             cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                    "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", src]
@@ -1021,13 +1107,20 @@ def main():
             else:
                 cmd += ["-f", "lavfi", "-t", f"{dur:.2f}", "-i", "anullsrc=r=48000:cl=stereo"]
                 audio_in, pic_in = "[1:a]", 2
+            split = None
+            if split_on:   # the bottom video carries on where the last clip left it, looping if it runs out
+                off = bg_pos % bg_dur if bg_dur > 1 else 0.0
+                bg_pos += dur
+                cmd += ["-stream_loop", "-1", "-ss", f"{off:.2f}", "-t", f"{dur:.2f}", "-i", bg_file]
+                split = {"th": TH, "inp": pic_in, "vol": split_vol if bg_audio else 0}
+                pic_in += 1
             for pf, _ in pic_files:
                 cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", pf]
             for o in overlays:
                 cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", o["file"]]
             fc = build_filter(W, H, clip_fit, dur, title_file, font, aspect, ass_file, stack=stack, reframe=refr,
                               pics=[p for _, p in pic_files], audio_in=audio_in, pic_in=pic_in,
-                              overlays=overlays, ov_in=pic_in + len(pic_files), title_img=img_titles)
+                              overlays=overlays, ov_in=pic_in + len(pic_files), title_img=img_titles, split=split)
             cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",
                     "-c:v", "libx264", "-preset", preset, "-crf", crf, "-c:a", "aac", "-b:a", "160k", "-ac", "2",
                     "-movflags", "+faststart", out]

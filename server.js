@@ -101,6 +101,16 @@ async function toGemini(file, mime, name, key) {
 }
 
 // The browser's file is saved in ./media (Whisper and render.py use it), then handed to Gemini if there's a key.
+// send a file that's already saved here to Gemini (the first time an AI feature needs it)
+async function geminiFile(req, res, body) {
+  const id = path.basename(String(body.localId || '')), file = mediaPath(id);
+  if (!id || !fs.existsSync(file)) return res.status(404).json({ error: 'That video is no longer on this computer. Add it again.' });
+  const { key, demo } = resolveKey(req);
+  if (demo) return res.status(200).json({ demo: true, fileUri: `demo://${id}` });
+  try { res.status(200).json(await toGemini(file, String(body.mimeType || 'video/mp4'), String(body.name || id).slice(0, 200), key)); }
+  catch (e) { res.status(502).json({ error: e.message }); }
+}
+
 async function upload(req, res) {
   if (!checkAccess(req, res)) { req.resume(); return; }
   const { key, demo } = resolveKey(req);
@@ -111,7 +121,7 @@ async function upload(req, res) {
   const id = newId(name), file = mediaPath(id);
   await new Promise((ok, bad) => { const w = fs.createWriteStream(file); req.pipe(w); w.on('finish', ok); w.on('error', bad); req.on('error', bad); });
   const out = { localId: id, localPath: file, mimeType: mime };
-  if (req.headers['x-bg']) return res.status(200).json(out);   // a split-screen bottom video: nothing for the AI to watch
+  if (req.headers['x-bg'] || req.headers['x-no-ai']) return res.status(200).json(out);   // saved here; Gemini gets it later, only if the AI is used
   if (demo) return res.status(200).json({ ...out, demo: true, fileUri: `demo://${name}` });
   try { Object.assign(out, await toGemini(file, mime, name, key)); }
   catch (e) { out.geminiError = e.message; }  // Whisper and rendering still work without Gemini
@@ -317,6 +327,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/layout') { req.body = await readJson(req); return await layout(req, res); }
     if (url.pathname === '/api/reframe') { req.body = await readJson(req); return await reframe(req, res); }
     if (url.pathname === '/api/upload' && req.method === 'POST') return await upload(req, res);
+    if (url.pathname === '/api/gemini-file' && req.method === 'POST') { if (!checkAccess(req, res)) return; return await geminiFile(req, res, await readJson(req)); }
     if (url.pathname === '/api/fetch' && req.method === 'POST') { if (!checkAccess(req, res)) return; return startFetch(req, res, await readJson(req)); }
     if (url.pathname === '/api/fetch') { const j = jobs.get(url.searchParams.get('job')); return j ? res.status(200).json(j) : res.status(404).json({ error: 'Unknown download' }); }
     if (url.pathname === '/api/whisper' && req.method === 'POST') return await whisper(req, res, await readJson(req));

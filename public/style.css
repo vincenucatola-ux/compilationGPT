@@ -349,3 +349,7 @@ details.adv summary{cursor:pointer;color:var(--muted);font-size:13px}
 .bgnow .err{color:#ff8a80}
 #splitBody .row{margin-bottom:8px}
 .drop.sm{padding:9px;margin:0 0 10px}
+
+/* trim to playhead + use whole video */
+.clip .line .mini{min-height:28px;padding:0 8px;font-size:14px;line-height:1;background:transparent}
+.src .addwhole{margin-left:6px;min-height:26px;padding:2px 8px;font-size:12px}

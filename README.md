@@ -65,6 +65,14 @@ Pick **● Live**, paste a live stream link (Twitch, YouTube Live, Kick and othe
 - **Stop** ends the recording, checks the last stretch, and finishes any clips still being made. **Download all** saves every clip.
 - Needs the Mac app running (ffmpeg and yt-dlp). On the website, Live hands the job to the app on your Mac, just like Download does. Sessions stop by themselves after 8 hours.
 
+## Your own videos, edited by hand (Mac app)
+
+Drop in videos from your computer. They're saved on your Mac straight away; nothing goes to the AI unless you use an AI feature.
+- **+ Use as a clip** next to a video adds the whole thing as a clip. Do it for each video you want to combine.
+- **Trim:** type the start/end times, or play the clip, pause, and press **⇤** (start here) or **⇥** (end here).
+- **Then customize everything:** titles, subtitles (Whisper writes them, and you can edit every line), framing, pictures, order, split screen, template.
+- **Download** as separate files or as one video. Clips you make yourself stay put if you run Find moments afterwards.
+
 ## Split screen
 
 Your clip on top, a looping video underneath (Minecraft parkour, Subway Surfers, satisfying clips), and the subtitles on the line between them, in 9:16. Tap the **Split screen** template or turn on the **Split screen** panel.

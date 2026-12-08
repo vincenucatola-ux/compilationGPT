@@ -357,8 +357,9 @@ function uploadFile(src) {
   xhr.open('POST', '/api/upload');
   xhr.setRequestHeader('Content-Type', src.mimeType);
   xhr.setRequestHeader('x-file-name', encodeURIComponent(src.fileName));
+  xhr.setRequestHeader('x-no-ai', '1');   // just save it; it goes to Gemini only if you use an AI feature on it
   for (const [k, v] of Object.entries(authHeaders())) xhr.setRequestHeader(k, v);
-  xhr.upload.onprogress = e => { if (e.lengthComputable) { src.pct = Math.round((e.loaded / e.total) * 100); src.status = src.pct < 100 ? 'uploading' : 'processing'; renderSources(); } };
+  xhr.upload.onprogress = e => { if (e.lengthComputable) { src.pct = Math.round((e.loaded / e.total) * 100); src.status = 'uploading'; renderSources(); } };
   xhr.onload = () => {
     let r = {}; try { r = JSON.parse(xhr.responseText); } catch {}
     if (xhr.status === 200 && (r.fileUri || r.localId)) {
@@ -375,17 +376,27 @@ function uploadFile(src) {
 function renderSources() {
   const ul = $('#sources');
   ul.innerHTML = state.sources.map(s => {
-    const st = s.status === 'uploading' ? `Uploading ${s.pct || 0}%` : s.status === 'downloading' ? `Downloading ${s.pct || 0}%` : s.status === 'processing' ? 'Gemini is processing…' : s.status === 'error' ? `<span class="st-err">${esc(s.err)}</span>` : '<span class="st-ok">Ready</span>';
+    const st = s.status === 'uploading' ? (s.pct >= 100 ? 'Saving…' : `Uploading ${s.pct || 0}%`) : s.status === 'downloading' ? `Downloading ${s.pct || 0}%` : s.status === 'processing' ? 'Sending to Gemini…' : s.status === 'error' ? `<span class="st-err">${esc(s.err)}</span>` : '<span class="st-ok">Ready</span>';
+    const whole = (s.status === 'ready' || s.objectUrl) ? `<button class="ghost sm addwhole" type="button" title="Add this whole video to your clips, then trim it, caption it and frame it yourself">+ Use as a clip</button>` : '';
     return `<li class="src" data-id="${esc(s.id)}">
       <span class="tag">${esc(s.id)}</span>
       <div><div class="t" title="${esc(s.title)}">${esc(s.title)}</div>
         <div class="meta"><span>${s.kind === 'youtube' ? 'YouTube' : s.site || (s.url ? 'Link' : 'File')}</span>
-        <input class="durIn" value="${s.duration ? fmt(s.duration) : ''}" placeholder="length" aria-label="Length of ${esc(s.id)}"> ${st}</div></div>
+        <input class="durIn" value="${s.duration ? fmt(s.duration) : ''}" placeholder="length" aria-label="Length of ${esc(s.id)}"> ${st} ${whole}</div></div>
       <button class="x ghost" type="button" aria-label="Remove ${esc(s.id)}">✕</button></li>`;
   }).join('');
   updateButtons();
 }
 $('#sources').addEventListener('click', e => {
+  if (e.target.closest('.addwhole')) {   // no AI: the whole video becomes a clip you edit yourself
+    const s = state.sources.find(x => x.id === e.target.closest('.src').dataset.id);
+    if (!s.duration) return toast('Type the video\'s length first (the box next to it), or wait a second for it to load.', { err: true });
+    const n = state.clips.filter(c => c.sourceId === s.id).length;
+    const c = { id: nextClip++, sourceId: s.id, start: 0, end: Math.round(s.duration * 10) / 10, title: s.title.replace(/\.[a-z0-9]{2,4}$/i, '').slice(0, 80) + (n ? ` (${n + 1})` : ''), reason: 'Added by hand', category: 'other', score: 5, on: true, captions: [], pics: [] };
+    state.clips.push(c); if (state.selecting) state.sel.add(c.id);
+    renderAll(); playSingle(c);
+    return toast('Added. Trim it with the start/end times (or ⇤ ⇥ at the playhead), then caption, frame and download it.', { ms: 7000 });
+  }
   if (!e.target.closest('.x')) return;
   const id = e.target.closest('.src').dataset.id;
   const s = state.sources.find(x => x.id === id);
@@ -507,6 +518,14 @@ async function findMoments() {
   if (prompt.includes('#__')) return toast('Fill in the player\'s number and team in the request.', { err: true });
   if (!condense && settings.mode !== 'rank' && settings.minLen >= settings.maxLen) return toast('Min seconds must be less than max seconds.', { err: true });
 
+  const toSend = ready.filter(s => s.kind === 'file' && !s.fileUri && s.localId && state.cfg.uploads);
+  if (toSend.length) {   // first AI use of these files: send them to Gemini now
+    state.busy = true; updateButtons(); $('#progress').hidden = false; setProg(0, `Sending ${toSend.length} video${toSend.length > 1 ? 's' : ''} to Gemini (first time only)…`);
+    await Promise.all(toSend.map(ensureGemini));
+    state.busy = false; updateButtons();
+    const bad = toSend.filter(s => !s.fileUri);
+    if (bad.length) toast(`Gemini couldn't take ${bad.map(s => s.title).join(', ')} (${bad[0].geminiError}). You can still add clips by hand.`, { err: true, ms: 9000 });
+  }
   const scannable = ready.filter(s => s.kind === 'youtube' || s.fileUri);
   if (!scannable.length) return toast('Finding moments needs Gemini, and none of this footage reached Gemini. You can still add clips by hand and use Whisper subtitles.', { err: true, ms: 9000 });
   const tasks = scannable.flatMap(src => windowsFor(src).map(w => ({ src, ...w })));
@@ -563,7 +582,8 @@ async function findMoments() {
     if (!clash) kept.push(c);
   }
   state.prev = state.clips.length ? state.clips : null;
-  state.clips = kept.slice(0, want).map(c => ({ ...c, id: nextClip++, on: true }));
+  const mine = state.clips.filter(c => c.reason === 'Added by hand');   // clips you made yourself stay
+  state.clips = [...kept.slice(0, want).map(c => ({ ...c, id: nextClip++, on: true })), ...mine];
   state.selecting = false;
   state.lastPrompt = prompt;
   if (rank) { state.clips.forEach(c => { c.label = c.label || shortLabel(c.title); }); state.ranking = true; renumber(); }
@@ -587,7 +607,7 @@ function finishCondense(found, prompt, errors, demo) {
     let k = 0; segs.forEach((c, i) => { if (c.score < segs[k].score) k = i; }); segs.splice(k, 1);
   }
   state.prev = state.clips.length ? state.clips : null;
-  state.clips = segs.map(c => ({ ...c, id: nextClip++, on: true }));
+  state.clips = [...segs.map(c => ({ ...c, id: nextClip++, on: true })), ...state.clips.filter(c => c.reason === 'Added by hand')];
   state.selecting = false; state.ranking = false;
   state.lastPrompt = prompt || 'Condensed cut';
   // a condensed cut plays as one continuous video: no title cards between segments
@@ -771,9 +791,11 @@ function renderClips() {
         <p class="why">${esc(c.reason)}</p>
         <div class="line">
           <span class="tag">${esc(c.sourceId)}</span>
+          <button class="mini" data-a="in" title="Start the clip at the playhead" aria-label="Start clip ${i + 1} at the playhead">⇤</button>
           <input class="tc st" value="${fmt(c.start)}" aria-label="Start time">
           <span class="muted">to</span>
           <input class="tc en" value="${fmt(c.end)}" aria-label="End time">
+          <button class="mini" data-a="out" title="End the clip at the playhead" aria-label="End clip ${i + 1} at the playhead">⇥</button>
           <span class="dur">${Math.round(c.end - c.start)}s</span>
           <span class="cat ${esc(c.category)}">${esc(c.category)}</span>
           <span class="score">${Number(c.score).toFixed(1)}/10</span>
@@ -880,6 +902,19 @@ $('#clips').addEventListener('click', e => {
   if (a === 'frame') return openFrame(c);
   if (a === 'up' && i > 0) [state.clips[i - 1], state.clips[i]] = [state.clips[i], state.clips[i - 1]];
   if (a === 'down' && i < state.clips.length - 1) [state.clips[i + 1], state.clips[i]] = [state.clips[i], state.clips[i + 1]];
+  if (a === 'in' || a === 'out') {   // trim to where the player is
+    const cur = currentPos();
+    if (!cur || cur.src.id !== c.sourceId) return toast('Play this clip (or its video) first, pause where you want it to start or end, then press this.', { err: true });
+    const t = Math.round(cur.t * 10) / 10;
+    if (a === 'in') {
+      if (t >= c.end - 0.5) return toast('That\'s after the clip\'s end. Move the end first.', { err: true });
+      const shift = t - c.start; c.start = t;   // subtitles and pictures are timed from the clip start: keep them on the words
+      if (c.captions) c.captions = c.captions.map(l => ({ ...l, start: l.start - shift, end: l.end - shift })).filter(l => l.end > 0).map(l => ({ ...l, start: Math.max(0, l.start) }));
+      if (c.pics) c.pics = c.pics.map(p => ({ ...p, at: p.at - shift })).filter(p => p.at + p.dur > 0).map(p => ({ ...p, at: Math.max(0, p.at) }));
+    } else { if (t <= c.start + 0.5) return toast('That\'s before the clip\'s start.', { err: true }); c.end = t; }
+    if (c.captions) c.captions = c.captions.filter(l => l.start < c.end - c.start);
+    if (c.pics) c.pics = c.pics.filter(p => p.at < c.end - c.start);
+  }
   if (a === 'toggle') c.on = !c.on;
   if (a === 'del') { state.prev = state.clips.slice(); state.clips.splice(i, 1); toast('Clip deleted.', { action: { label: 'Undo', fn: () => { state.clips = state.prev; state.prev = null; if (state.ranking) renumber(); renderAll(); } } }); }
   if (state.ranking) renumber();   // list order is the ranking: moving a clip up ranks it higher
@@ -1113,7 +1148,7 @@ $('#redoSubs').onclick = () => transcribe(state.clips.filter(c => c.on), true);
 // for finding moments) and falls back to the other engine if one fails.
 function enginesFor(src) {
   const w = state.cfg.whisper && (src.localId || src.url) ? ['whisper'] : [];
-  const g = src.kind === 'youtube' || src.fileUri ? ['gemini'] : [];
+  const g = canGemini(src) ? ['gemini'] : [];
   if (settings.subEngine === 'whisper') return w.length ? w : g;
   if (settings.subEngine === 'gemini') return g.length ? [...g, ...w] : w;
   return [...w, ...g];
@@ -1134,7 +1169,7 @@ async function transcribe(list, redo = false) {
         try {
           const d = engine === 'whisper'
             ? await api('/api/whisper', { source: src.localId ? { localId: src.localId } : { url: src.url }, start: c.start, end: c.end })
-            : await api('/api/captions', { source: srcBody(src), start: c.start, end: c.end, title: c.title, model: settings.model || undefined });
+            : await api('/api/captions', { source: await srcBody(src), start: c.start, end: c.end, title: c.title, model: settings.model || undefined });
           demo = demo || d.demo; c.captions = d.lines; c.capEngine = engine; used.add(engine); lastErr = null;
           break;
         } catch (e) { lastErr = e; }
@@ -1202,8 +1237,22 @@ function renderPicsPanel() {
 $('#suggestPics').onclick = () => suggestPictures(state.clips.filter(c => c.on && !c.pics?.length));
 $('#genPics').onclick = () => makePictures(state.clips.filter(c => c.on).flatMap(c => (c.pics || []).filter(p => !p.img).map(p => [c, p])));
 
-const srcBody = src => {
+// Files are only saved on this computer when you add them. The first time an AI feature needs one, it goes to Gemini.
+const canGemini = src => src.kind === 'youtube' || !!src.fileUri || (!!src.localId && !!state.cfg.uploads);
+function ensureGemini(src) {
+  if (src.kind === 'youtube' || src.fileUri || !src.localId || !state.cfg.uploads) return Promise.resolve();
+  if (!src._gem) {
+    src.status = 'processing'; renderSources();
+    src._gem = api('/api/gemini-file', { localId: src.localId, mimeType: src.mimeType, name: src.title })
+      .then(r => { src.fileUri = r.fileUri; src.geminiError = null; })
+      .catch(e => { src.geminiError = e.message; })
+      .finally(() => { src.status = 'ready'; src._gem = null; renderSources(); });
+  }
+  return src._gem;
+}
+const srcBody = async src => {
   if (src.kind === 'youtube') return { kind: 'youtube', url: src.url };
+  await ensureGemini(src);
   if (!src.fileUri) throw new Error('this video never reached Gemini' + (src.geminiError ? ` (${src.geminiError})` : ''));
   return { kind: 'file', fileUri: src.fileUri, mimeType: src.mimeType };
 };
@@ -1222,7 +1271,7 @@ async function suggestPictures(list) {
     try {
       const src = srcOf(c);
       if (!src || src.status !== 'ready') throw new Error('source not ready');
-      const d = await api('/api/cues', { source: srcBody(src), start: c.start, end: c.end, max: settings.picMax, style: PIC_STYLES[settings.picStyle], model: settings.model || undefined });
+      const d = await api('/api/cues', { source: await srcBody(src), start: c.start, end: c.end, max: settings.picMax, style: PIC_STYLES[settings.picStyle], model: settings.model || undefined });
       demo = demo || d.demo;
       const keep = (c.pics || []).filter(p => p.img); // pictures already made stay
       c.pics = keep.concat(d.cues.filter(q => !keep.some(k => Math.abs(k.at - q.at) < 1)).map(q => ({ id: nextPic++, ...q, img: null }))).sort((a, b) => a.at - b.at);
@@ -1336,7 +1385,7 @@ $('#findFace').onclick = async () => {
   const t = first ? first.start : Math.min(60, (src.duration || 60) / 3);
   state.layoutBusy = true; renderLayoutPanel();
   try {
-    const d = await api('/api/layout', { source: srcBody(src), start: t, end: t + 12, model: settings.model || undefined });
+    const d = await api('/api/layout', { source: await srcBody(src), start: t, end: t + 12, model: settings.model || undefined });
     if (d.found) { src.layout = { face: d.face, game: d.game, auto: true }; toast(`Facecam found${d.demo ? ' (demo position)' : ''}. Check it with Adjust boxes or the vertical preview.`); }
     else { src.layout = { ...DEFAULT_LAYOUT() }; state.editBoxes = true; toast('No separate facecam found. Drag the blue box over the streamer\'s face.', { ms: 7000 }); }
   } catch (e) { toast(e.message, { err: true }); }
@@ -1660,7 +1709,7 @@ $('#fpAI').onclick = async () => {
 // AI framing: points every second -> a few smooth pan points
 async function aiFrame(c) {
   const src = srcOf(c);
-  const d = await api('/api/reframe', { source: srcBody(src), start: c.start, end: c.end, model: settings.model || undefined });
+  const d = await api('/api/reframe', { source: await srcBody(src), start: c.start, end: c.end, model: settings.model || undefined });
   const dur = c.end - c.start;
   if (d.wide && !splitOn()) { c.frame = { mode: 'fit', zoom: 1, keys: [{ t: 0, x: 0.5, y: 0.5 }], auto: true }; return; }
   let pts = (d.points || []).filter(p => isFinite(p.t) && isFinite(p.x));
@@ -1687,7 +1736,7 @@ async function aiFrame(c) {
 }
 // frame every clip that hasn't been framed yet (used by Smart crop before downloading)
 async function autoFrameAll(list, onStep) {
-  const todo = list.filter(c => !c.frame && srcOf(c) && (srcOf(c).kind === 'youtube' || srcOf(c).fileUri));
+  const todo = list.filter(c => !c.frame && srcOf(c) && canGemini(srcOf(c)));
   let done = 0, failed = 0;
   await pool(todo, 2, async c => {
     try { await aiFrame(c); } catch { failed++; }

@@ -161,7 +161,7 @@ label input,label select{margin-top:4px;color:var(--ink)}
 
 .stage{container-type:inline-size}
 .sub{position:absolute;left:50%;transform:translateX(-50%);width:86%;text-align:center;pointer-events:none;font-size:calc(var(--k,1) * 4cqw);line-height:1.12;z-index:2}
-.stage.vert .sub{font-size:calc(var(--k,1) * 7.1cqw)}
+.stage.vert .sub{font-size:calc(var(--k,1) * 7.1cqw);width:78%}
 .sub.lower{bottom:16%}.sub.bottom{bottom:5%}.sub.center{top:50%;transform:translate(-50%,-50%)}
 .sub.pop{animation:pop .14s ease-out}
 @keyframes pop{from{transform:translateX(-50%) scale(.82)}to{transform:translateX(-50%) scale(1)}}
@@ -353,3 +353,11 @@ details.adv summary{cursor:pointer;color:var(--muted);font-size:13px}
 /* trim to playhead + use whole video */
 .clip .line .mini{min-height:28px;padding:0 8px;font-size:14px;line-height:1;background:transparent}
 .src .addwhole{margin-left:6px;min-height:26px;padding:2px 8px;font-size:12px}
+
+/* before you download / after: the checks */
+.dlreview{margin:8px 0 10px;padding:10px 12px;border:1px solid #5a4a1f;background:#2a2416;border-radius:10px;font-size:13px}
+.dlreview ul{margin:6px 0 0;padding-left:18px}
+.dlfiles .qc{display:block;font-size:13px}
+.dlfiles .qc.ok{color:#7ddc9a}
+.dlfiles .qc.bad{color:#ffb4a8}
+.dlfiles .qc.note{color:#c9c2a0}

@@ -240,7 +240,7 @@ function startRender(req, res, b) {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'clips.json'), JSON.stringify(project));
   const name = String(b.name || 'compilation').slice(0, 80);
-  const job = { id, status: 'queued', mode: single ? 'single' : 'separate', done: 0, total: project.clips.length, step: 'Waiting…', files: [] };
+  const job = { id, status: 'queued', mode: single ? 'single' : 'separate', done: 0, total: project.clips.length, step: 'Waiting…', files: [], checks: [] };
   renders.set(id, job);
   const args = [path.join(root, 'render.py'), path.join(dir, 'clips.json'), '--out', dir, '--media-dir', MEDIA];
   args.push(...(single ? ['--no-separate', '--name', name] : ['--no-compilation']));
@@ -250,6 +250,8 @@ function startRender(req, res, b) {
     let err = '', buf = '';
     const onLine = line => {
       let m2;
+      if (line.startsWith('CHECK\t')) { try { job.checks.push(JSON.parse(line.slice(6))); } catch {} return; }
+      if (/^\s*! Clip \d+ failed the check/.test(line)) { job.step = line.trim().replace(/^! /, '') ; return; }
       const m = line.match(/\[(\d+)\/(\d+)\]\s*(.*?)\s{2}\(/);
       if (m) { job.done = +m[1] - 1; job.total = +m[2]; job.step = `Making clip ${m[1]} of ${m[2]}: ${m[3]}`; }
       else if ((m2 = line.match(/Fetching clip (\d+) of (\d+)/))) { job.done = +m2[1] - 1; job.total = +m2[2]; job.step = `Grabbing clip ${m2[1]} of ${m2[2]} from the source…`; }

@@ -906,6 +906,7 @@ $('#clips').addEventListener('click', e => {
     const cur = currentPos();
     if (!cur || cur.src.id !== c.sourceId) return toast('Play this clip (or its video) first, pause where you want it to start or end, then press this.', { err: true });
     const t = Math.round(cur.t * 10) / 10;
+    c.exact = true;
     if (a === 'in') {
       if (t >= c.end - 0.5) return toast('That\'s after the clip\'s end. Move the end first.', { err: true });
       const shift = t - c.start; c.start = t;   // subtitles and pictures are timed from the clip start: keep them on the words
@@ -950,6 +951,7 @@ $('#clips').addEventListener('change', e => {
   }
   const v = parseTime(e.target.value);
   if (!isFinite(v)) { toast('Use a time like 1:02:15 or 3:40.', { err: true }); return renderClips(); }
+  c.exact = true;   // you set this time yourself: the render keeps it exactly
   if (e.target.classList.contains('st')) {
     const shift = Math.max(0, v) - c.start;
     c.start = Math.max(0, v);
@@ -1845,7 +1847,7 @@ function exportData(list) {
       ...(ranking ? { ranking } : {}),
     },
     sources: state.sources.filter(s => on.some(c => c.sourceId === s.id)).map(s => ({ id: s.id, kind: s.kind, title: s.title, url: s.url || null, fileName: s.fileName || null, localPath: s.localPath || null, duration: s.duration ? Math.round(s.duration) : null, layout: s.layout?.face ? { face: s.layout.face, game: s.layout.game || { x: 0, y: 0, w: 1, h: 1 } } : null })),
-    clips: on.map((c, i) => ({ n: i + 1, sourceId: c.sourceId, start: c.start, end: c.end, title: c.title, reason: c.reason, category: c.category, score: c.score, ...(ranking ? { rank: c.rank, label: c.label || shortLabel(c.title) } : {}), ...(c.frame ? { frame: c.frame } : {}), captions: c.captions || [], pics: settings.picsOn ? (c.pics || []).filter(p => p.img).map(p => ({ at: p.at, dur: p.dur, idea: p.idea, data: p.img })) : [] })),
+    clips: on.map((c, i) => ({ n: i + 1, sourceId: c.sourceId, start: c.start, end: c.end, title: c.title, reason: c.reason, category: c.category, score: c.score, ...(ranking ? { rank: c.rank, label: c.label || shortLabel(c.title) } : {}), ...(c.frame ? { frame: c.frame } : {}), ...(c.exact ? { exact: true } : {}), captions: c.captions || [], pics: settings.picsOn ? (c.pics || []).filter(p => p.img).map(p => ({ at: p.at, dur: p.dur, idea: p.idea, data: p.img })) : [] })),
   };
 }
 function chapters() {
@@ -1900,7 +1902,38 @@ function renderDl() {
   const busy = state.dl && ['queued', 'rendering'].includes(state.dl.status);
   $('#dlGo').disabled = !n || busy;
   $('#dlGo').textContent = busy ? 'Making your videos…' : !n ? 'Pick clips to download' : state.ranking ? `Download the ranking (top ${n})` : single ? `Download as 1 video (${n} clip${n > 1 ? 's' : ''})` : `Download ${n} video${n > 1 ? 's' : ''}`;
+  renderReview(picked);
   $('#dlNote').textContent = state.cfg.render ? '' : state.cfg.uploads ? 'Needs ffmpeg on this computer.' : 'Opens the CompilationGPT app on your computer to make the videos (keep it running).';
+}
+// "Before you download": anything about the picked clips worth fixing first. Nothing here blocks the download.
+function reviewNotes(picked) {
+  const notes = [], num = c => `#${state.clips.indexOf(c) + 1}`, list = a => a.slice(0, 6).map(num).join(', ') + (a.length > 6 ? '…' : '');
+  const vert = outAspect() < 1;
+  const long = picked.filter(c => c.end - c.start > 180);
+  if (vert && long.length) notes.push(`${list(long)} ${long.length > 1 ? 'are' : 'is'} over 3:00. Shorts and Reels stop at 3 minutes (TikTok allows 10).`);
+  const short = picked.filter(c => c.end - c.start < 3);
+  if (short.length) notes.push(`${list(short)} ${short.length > 1 ? 'are' : 'is'} under 3 seconds.`);
+  const ov = [];
+  picked.forEach((a, i) => picked.slice(i + 1).forEach(b => { if (a.sourceId === b.sourceId && Math.min(a.end, b.end) - Math.max(a.start, b.start) > 0.5 * Math.min(a.end - a.start, b.end - b.start)) ov.push(`${num(a)} and ${num(b)}`); }));
+  if (ov.length) notes.push(`${ov.slice(0, 3).join(', ')} show mostly the same moment.`);
+  if (settings.subsOn) {
+    const noSub = picked.filter(c => !c.captions?.length);
+    if (noSub.length) notes.push(`${list(noSub)} ${noSub.length > 1 ? "don't" : "doesn't"} have subtitles yet. They'll be written automatically before the video is made.`);
+  }
+  if (settings.burnTitles) {
+    const lt = picked.filter(c => (c.title || '').length > 55);
+    if (lt.length) notes.push(`${list(lt)} ${lt.length > 1 ? 'have' : 'has'} a long title (it wraps onto several lines on screen).`);
+  }
+  if (state.ranking) {
+    const nl = picked.filter(c => !(c.label || '').trim());
+    if (nl.length) notes.push(`${list(nl)} ${nl.length > 1 ? 'have' : 'has'} no ranking label yet; a short one is made from the title.`);
+  }
+  return notes;
+}
+function renderReview(picked) {
+  const el = $('#dlReview'), notes = picked.length ? reviewNotes(picked) : [];
+  el.hidden = !notes.length;
+  el.innerHTML = notes.length ? `<b>Before you download</b><ul>${notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : '';
 }
 $('#selectBtn').onclick = () => state.selecting ? closeSelect() : openSelect(false);
 $('#dlBtn').onclick = () => openSelect(false);
@@ -1936,8 +1969,15 @@ $('#dlGo').onclick = async () => {
     const r = await autoFrameAll(picked, (k, n) => { $('#dlStep').textContent = `Framing clip ${k} of ${n} so the action stays in the shot…`; $('#dlBar').style.width = `${Math.round(30 * k / n)}%`; });
     if (r.failed) toast(`${r.failed} clip${r.failed > 1 ? 's' : ''} couldn't be auto-framed and will use the center.`, { ms: 7000 });
   };
-  if (!state.cfg.render && !state.cfg.uploads) return handoff(async () => { await frameFirst(); return exportData(picked); }, single ? 'single' : 'separate');
-  if (state.cfg.render) { state.dl = { status: 'queued' }; renderDl(); try { await frameFirst(); } catch {} }
+  // Subtitles on: every clip gets them, written now if they're missing
+  const subsFirst = async () => {
+    const need = settings.subsOn ? picked.filter(c => !c.captions?.length && srcOf(c)) : [];
+    if (!need.length || state.subBusy) return;
+    $('#dlProg').hidden = false; $('#dlStep').textContent = `Writing subtitles for ${need.length} clip${need.length > 1 ? 's' : ''}…`;
+    await transcribe(need);
+  };
+  if (!state.cfg.render && !state.cfg.uploads) return handoff(async () => { await subsFirst(); await frameFirst(); return exportData(picked); }, single ? 'single' : 'separate');
+  if (state.cfg.render) { state.dl = { status: 'queued' }; renderDl(); try { await subsFirst(); } catch {} try { await frameFirst(); } catch {} }
   const project = exportData(picked);
   if (!state.cfg.render) {
     prog.hidden = false; $('#dlBar').style.width = '0';
@@ -1971,6 +2011,15 @@ $('#dlGo').onclick = async () => {
       ? `Done: one video (${list[0]?.name || 'compilation.mp4'}) saved to your Downloads.`
       : `Done: ${list.length} file${list.length > 1 ? 's' : ''} saved to your Downloads.${list.length > 1 ? ' If your browser asks, allow multiple downloads.' : ''}`;
     files.innerHTML = list.map(f => `<li><span>${esc(f.name)} <span class="muted">· ${mb(f.size)}</span></span><a href="${f.url}" download="${esc(f.name)}">Download again</a></li>`).join('');
+    // every video was looked at before you got it: say so, and say exactly what's wrong if anything is
+    const ck = state.dl.checks || [], bad = ck.filter(x => !x.ok), notes = ck.filter(x => x.ok && x.problems.length), redo = ck.filter(x => x.retried && x.ok);
+    if (ck.length) {
+      const nm = x => x.clip ? `Clip ${x.clip} (${x.title})` : 'The joined video';
+      const qc = !bad.length
+        ? `<li class="qc ok">✓ Checked every video: right length, sound, picture, size, and even loudness.${redo.length ? ` ${redo.length} had a problem the first time and ${redo.length > 1 ? 'were' : 'was'} made again automatically.` : ''}</li>`
+        : bad.map(x => `<li class="qc bad">⚠ ${esc(nm(x))}: ${esc(x.problems.join('; '))}. It was made twice and still has this, so check the source video.</li>`).join('');
+      files.innerHTML = qc + notes.map(x => `<li class="qc note">${esc(nm(x))}: ${esc(x.problems.join('; '))}</li>`).join('') + files.innerHTML;
+    }
     files.hidden = !list.length;
     for (const [k, f] of list.entries()) { setTimeout(() => saveFile(f.url, f.name), k * 700); }
   } catch (e) {

@@ -73,6 +73,14 @@ Drop in videos from your computer. They're saved on your Mac straight away; noth
 - **Then customize everything:** titles, subtitles (Whisper writes them, and you can edit every line), framing, pictures, order, split screen, template.
 - **Download** as separate files or as one video. Clips you make yourself stay put if you run Find moments afterwards.
 
+## Built to be trusted: what happens to every video
+
+- **Clean cuts:** each cut is nudged (up to about 1.5 s) into the pause between words, so nobody gets cut off mid-word. Times you set yourself are kept exactly.
+- **Subtitles never missing:** with subtitles on, any clip without them gets them written before the video is made.
+- **Upload-ready:** H.264 High, 1080×1920 (or your shape), 30 fps, AAC 48 kHz, and every clip at -14 LUFS (the loudness TikTok, Shorts and Reels play at), so no clip is quieter or louder than the next. Text stays clear of the TikTok/Shorts buttons.
+- **Checked before you get it:** every finished video is checked for the right length, size, sound, and a black or frozen picture. If a check fails, the clip is made again the safe way automatically (whole source download, text drawn as pictures). The app tells you what was checked, and exactly what's wrong if anything still is.
+- **Before you download:** the download bar flags clips over 3:00 (the Shorts/Reels limit), under 3 s, two clips showing the same moment, and very long titles.
+
 ## Split screen
 
 Your clip on top, a looping video underneath (Minecraft parkour, Subway Surfers, satisfying clips), and the subtitles on the line between them, in 9:16. Tap the **Split screen** template or turn on the **Split screen** panel.

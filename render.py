@@ -76,7 +76,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Main,{st['font']},{size},{fill},{fill},{outline_col},{back_col},0,{st['italic']},0,0,100,100,{st['spacing']},0,{border_style},{round(st['ow'] * scale)},{round(st['shadow'] * scale)},{align},{round(W * 0.07)},{round(W * 0.07)},{mv},1
+Style: Main,{st['font']},{size},{fill},{fill},{outline_col},{back_col},0,{st['italic']},0,0,100,100,{st['spacing']},0,{border_style},{round(st['ow'] * scale)},{round(st['shadow'] * scale)},{align},{round(W * (0.11 if portrait else 0.07))},{round(W * (0.11 if portrait else 0.07))},{mv},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -187,6 +187,99 @@ def download_source(s):
         print(f"  (couldn't download it: {str(e)[:200]})")
         return None
     return cached_source(s)
+
+
+class ClipFailed(Exception):
+    pass
+
+
+CUT_PAD = 1.6   # seconds of extra audio looked at on each side of a cut
+
+
+def clean_cut(src, start, dur, src_len=0.0):
+    """Nudge a clip's start and end into the pauses between words, so nobody gets cut off mid-word.
+    Small moves only (at most ~1.5 s). Returns (start, dur); unchanged when the audio has no clear pauses."""
+    a = max(0.0, start - CUT_PAD)
+    win = dur + (start - a) + CUT_PAD
+    if src_len:
+        win = min(win, src_len - a)
+    spans = speech_spans(src, a, win)
+    if not spans:
+        return start, dur
+    t0, t1 = start - a, start - a + dur
+    n0, n1 = t0, t1
+    for s0, s1 in spans:
+        if s0 < t0 < s1:                      # starts mid-word or mid-sentence
+            if t0 - s0 <= 1.2:
+                n0 = max(0.0, s0 - 0.12)       # back to where they started talking
+            elif s1 - t0 <= 0.7:
+                n0 = s1 + 0.05                 # or skip the tail of the last sentence
+        elif 0 <= s0 - t0 < 0.1:               # a word starts right on the cut: give it a breath
+            n0 = max(0.0, s0 - 0.12)
+        if s0 < t1 < s1:                      # ends mid-word
+            if s1 - t1 <= 1.5:
+                n1 = s1 + 0.2                  # let them finish
+            elif t1 - s0 <= 0.6:
+                n1 = max(n0 + 1.0, s0 - 0.05)  # or end before the new sentence starts
+    n1 = min(n1, win - 0.05)
+    if n1 - n0 < 1.0:
+        return start, dur
+    return a + n0, n1 - n0
+
+
+def shift_clip(c, delta, new_dur):
+    """The clip now starts delta seconds later (earlier if negative) and lasts new_dur: keep subtitles and pictures on their words."""
+    caps = []
+    for l in c.get("captions") or []:
+        a, b = float(l["start"]) - delta, float(l["end"]) - delta
+        if b > 0.05 and a < new_dur - 0.05:
+            caps.append({**l, "start": round(max(0.0, a), 2), "end": round(min(new_dur, b), 2)})
+    if c.get("captions"):
+        c["captions"] = caps
+    pics = []
+    for p in c.get("pics") or []:
+        at = float(p.get("at", 0)) - delta
+        if at < new_dur - 0.3 and at + float(p.get("dur", 2)) > 0:
+            pics.append({**p, "at": round(max(0.0, at), 2)})
+    if c.get("pics"):
+        c["pics"] = pics
+
+
+def check_video(path, want_dur, W, H, want_audio):
+    """Look at a finished video before anyone gets it. Returns (problems that mean it must be remade, things worth knowing)."""
+    hard, soft = [], []
+    pr = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration", "-of", "json", path],
+                        capture_output=True, text=True)
+    try:
+        info = json.loads(pr.stdout or "{}")
+    except ValueError:
+        return ["the file can't be opened"], []
+    vs = [x for x in info.get("streams", []) if x.get("codec_type") == "video"]
+    au = [x for x in info.get("streams", []) if x.get("codec_type") == "audio"]
+    dur = float((info.get("format") or {}).get("duration") or 0)
+    if not vs:
+        return ["no picture"], []
+    if (vs[0].get("width"), vs[0].get("height")) != (W, H):
+        hard.append(f"came out {vs[0].get('width')}x{vs[0].get('height')} instead of {W}x{H}")
+    if abs(dur - want_dur) > max(0.5, want_dur * 0.03):
+        hard.append(f"{dur:.1f}s long instead of {want_dur:.1f}s")
+    if not au:
+        hard.append("no sound track")
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-vf", "blackdetect=d=0.4:pix_th=0.05,freezedetect=n=0.001:d=3",
+                        "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True)
+    log = r.stderr
+    black = sum(float(x) for x in re.findall(r"black_duration:\s*([\d.]+)", log))
+    if dur and black > 0.5 * dur:
+        hard.append("the picture is mostly black")
+    elif black > 1.0:
+        soft.append(f"{black:.1f}s of black screen")
+    frozen = sum(float(x) for x in re.findall(r"freeze_duration:\s*([\d.]+)", log))
+    if dur and frozen > 0.6 * dur:
+        soft.append("the picture barely moves (still image?)")
+    mx = re.search(r"max_volume:\s*(-?[\d.]+|-inf) dB", log)
+    if want_audio and au and mx and (mx.group(1) == "-inf" or float(mx.group(1)) < -45):
+        hard.append("no sound (silent audio)")
+    return hard, soft
 
 
 def probe_duration(path):
@@ -570,7 +663,7 @@ def text_png(path, text, W, H, st, scale):
         runs += [(w, em) for w in part.strip("*").split()]
     probe = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
     sp = st["spacing"] * scale
-    rows = _wrap_runs(runs, font, W * 0.86, probe, sp)
+    rows = _wrap_runs(runs, font, W * (0.78 if H > W else 0.86), probe, sp)   # vertical: clear of the like/comment buttons
     ow, sh = max(1, round(st["ow"] * scale)), round(st["shadow"] * scale)
     asc, desc = font.getmetrics()
     lh = asc + desc
@@ -750,7 +843,7 @@ def reframe_filter(frame, iw, ih, W, H, dur):
 
 
 def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=None, pics=(), audio_in="[1:a]", pic_in=2,
-                 overlays=(), ov_in=None, title_img=None, reframe=None, split=None):
+                 overlays=(), ov_in=None, title_img=None, reframe=None, split=None, loud=True):
     fade = min(0.25, dur / 6)
     if split:  # the clip on top, the bottom video (parkour, Subway Surfers...) underneath, looping
         TH, BH = split["th"], H - split["th"]
@@ -831,7 +924,9 @@ def build_filter(W, H, fit, dur, title_file, font, aspect, ass_file=None, stack=
                      f":box=1:boxcolor=black@0.6:boxborderw={size // 3}:x=(w-text_w)/2:y={y}:enable='lt(t,2.8)'")
     chain.append(f"fade=t=in:st=0:d={fade:.2f},fade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f},format=yuv420p")
     v += f";{cur}" + ",".join(chain) + "[v]"
-    a_fx = f"afade=t=in:st=0:d={fade:.2f},afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}[a]"
+    # same loudness on every clip, at the level TikTok / Shorts / Reels play at
+    a_fx = ("loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000," if loud else "") + \
+        f"afade=t=in:st=0:d={fade:.2f},afade=t=out:st={max(0, dur - fade):.2f}:d={fade:.2f}[a]"
     if split and split.get("vol"):   # the bottom video's own sound, quietly under the clip
         a = (f"{audio_in}aresample=48000[ma];[{split['inp']}:a]aresample=48000,volume={split['vol']:.2f}[ba];"
              f"[ma][ba]amix=inputs=2:duration=first:normalize=0," + a_fx)
@@ -876,6 +971,7 @@ def main():
     ap.add_argument("--sub-size", choices=["s", "m", "l"])
     ap.add_argument("--no-layout", action="store_true", help="ignore the streamer layout (facecam on top) set in the app")
     ap.add_argument("--no-split", action="store_true", help="ignore the split screen (bottom video) set in the app")
+    ap.add_argument("--exact-cuts", action="store_true", help="cut exactly at the given times (don't nudge cuts into pauses between words)")
     ap.add_argument("--no-pics", action="store_true", help="leave out the picture pop-ups")
     ap.add_argument("--no-sync", action="store_true", help="don't snap subtitles onto the voice (use the AI timing as is)")
     args = ap.parse_args()
@@ -893,6 +989,8 @@ def main():
     if layout_on and args.aspect and args.aspect != "9:16":
         print("  (--aspect overrides the streamer layout, which is 9:16 only; rendering without it)")
         layout_on = False
+    clean_cuts = opts.get("cleanCuts", True) is not False and not args.exact_cuts
+    loudness = opts.get("loudness", True) is not False
     sp = opts.get("split") or {}
     split_on = bool(sp.get("enabled")) and isinstance(sp.get("bg"), dict) and not args.no_split
     if split_on and args.aspect and args.aspect != "9:16":
@@ -989,7 +1087,8 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="cgpt_")
-    audio_cache, size_cache = {}, {}
+    audio_cache, size_cache, dur_cache = {}, {}, {}
+    checks = []
     pics_total = 0
     preset, crf = ("veryfast", "21") if args.quality == "fast" else ("slow", "18")
     segs = []
@@ -1006,128 +1105,166 @@ def main():
             bg_pos = random.uniform(0, bg_dur - need_s) if bg_dur > need_s + 1 else 0.0
     look = "split screen" if split_on else "streamer layout" if layout_on else fit
     print(f"\n  Rendering {len(clips)} clips at {W}x{H} ({aspect}, {look})" + (f", subtitles: {sub_style}" if subs else "") + "\n")
-    try:
-        for i, c in enumerate(clips, 1):
-            start, end = float(c["start"]), float(c["end"])
-            dur = max(0.5, end - start)
-            sid = c["sourceId"]
-            if sid in streams and sid not in paths:
-                print(f"  Fetching clip {i} of {len(clips)}...", flush=True)
-                piece = os.path.join(tmp, f"piece_{i:03d}.mp4")
-                if fetch_piece(streams[sid], start, dur, piece):
-                    src, start = piece, 0.0
-                else:
-                    print("  (fetching just the clip didn't work; downloading the whole video once instead)", flush=True)
-                    full = download_source(sources_by_id[sid])
-                    if not full:
-                        die(f"Couldn't get the video for clip {i}.")
-                    paths[sid] = full
-                    src = full
+    def make_clip(i, c, safe=False):
+        """Render one clip. safe=True: whole-source download and text drawn as pictures (the most reliable way)."""
+        nonlocal bg_pos, pics_total
+        isubs = img_subs or (safe and subs and load_pillow())
+        ititles = img_titles or (safe and titles and load_pillow())
+        start, end = float(c["start"]), float(c["end"])
+        dur = max(0.5, end - start)
+        sid = c["sourceId"]
+        if sid in streams and sid not in paths and not safe:
+            print(f"  Fetching clip {i} of {len(clips)}...", flush=True)
+            piece = os.path.join(tmp, f"piece_{i:03d}.mp4")
+            p0 = max(0.0, start - CUT_PAD) if clean_cuts else start   # a little extra each side, for clean cuts
+            if fetch_piece(streams[sid], p0, dur + (start - p0) + (CUT_PAD if clean_cuts else 0), piece):
+                src, start = piece, start - p0
             else:
-                src = paths[sid]
-            if src not in audio_cache:
-                audio_cache[src] = has_audio(src)
-            title_file = None
-            if font and c.get("title"):
-                title_file = os.path.join(tmp, f"t{i}.txt")
-                with open(title_file, "w", encoding="utf-8") as tf:
-                    tf.write(wrap_title(c["title"], aspect))
-            ass_file = None
-            if subs and c.get("captions") and not args.no_sync:
-                spans = speech_spans(src, start, dur)
-                synced, n_anchor = sync_lines(c["captions"], spans)
-                if n_anchor:
-                    c["captions"] = synced
-                    sync_note = f"subtitles synced to the voice ({n_anchor} anchor{'s' if n_anchor != 1 else ''})"
-                else:
-                    sync_note = "subtitles kept as timed (no clear pauses to sync to)"
+                print("  (fetching just the clip didn't work; downloading the whole video once instead)", flush=True)
+                full = download_source(sources_by_id[sid])
+                if not full:
+                    raise ClipFailed(f"Couldn't get the video for clip {i}.")
+                paths[sid] = full
+                src = full
+        else:
+            if sid not in paths:   # safe mode: the whole source, once
+                full = download_source(sources_by_id[sid])
+                if not full:
+                    raise ClipFailed(f"Couldn't get the video for clip {i}.")
+                paths[sid] = full
+            src = paths[sid]
+        if src not in audio_cache:
+            audio_cache[src] = has_audio(src)
+        if clean_cuts and not c.get("exact") and audio_cache[src]:
+            if src not in dur_cache:
+                dur_cache[src] = probe_duration(src)
+            n_start, n_dur = clean_cut(src, start, dur, dur_cache[src])
+            if abs(n_start - start) > 0.04 or abs(n_dur - dur) > 0.04:
+                shift_clip(c, n_start - start, n_dur)
+                print(f"  (clip {i}: cut moved {n_start - start:+.1f}s at the start, {(n_start + n_dur) - (start + dur):+.1f}s at the end so no word gets cut off)", flush=True)
+                start, dur = n_start, n_dur
+        title_file = None
+        if font and c.get("title"):
+            title_file = os.path.join(tmp, f"t{i}.txt")
+            with open(title_file, "w", encoding="utf-8") as tf:
+                tf.write(wrap_title(c["title"], aspect))
+        ass_file = None
+        if subs and c.get("captions") and not args.no_sync:
+            spans = speech_spans(src, start, dur)
+            synced, n_anchor = sync_lines(c["captions"], spans)
+            if n_anchor:
+                c["captions"] = synced
+                sync_note = f"subtitles synced to the voice ({n_anchor} anchor{'s' if n_anchor != 1 else ''})"
             else:
-                sync_note = ""
-            overlays = []
-            if subs and c.get("captions") and img_subs:
-                overlays = sub_overlays(tmp, i, c["captions"], W, H, sub_style, sub_pos, sub_size, dur, seam_y=TH if split_on else None)
-            elif subs and c.get("captions"):
-                ass_file = os.path.join(tmp, f"s{i}.ass")
-                if not write_ass(ass_file, c["captions"], W, H, aspect, sub_style, sub_pos, sub_size, seam_y=TH if split_on else None):
-                    ass_file = None
-            stack = None
-            lay = layouts.get(c["sourceId"]) if layout_on else None
-            if lay and lay.get("face"):
+                sync_note = "subtitles kept as timed (no clear pauses to sync to)"
+        else:
+            sync_note = ""
+        overlays = []
+        if subs and c.get("captions") and isubs:
+            overlays = sub_overlays(tmp, i, c["captions"], W, H, sub_style, sub_pos, sub_size, dur, seam_y=TH if split_on else None)
+        elif subs and c.get("captions"):
+            ass_file = os.path.join(tmp, f"s{i}.ass")
+            if not write_ass(ass_file, c["captions"], W, H, aspect, sub_style, sub_pos, sub_size, seam_y=TH if split_on else None):
+                ass_file = None
+        stack = None
+        lay = layouts.get(c["sourceId"]) if layout_on else None
+        if lay and lay.get("face"):
+            if src not in size_cache:
+                size_cache[src] = probe_size(src)
+            if size_cache[src]:
+                iw, ih = size_cache[src]
+                stack = {"fh": even(H * face_share), "face": px_box(lay["face"], iw, ih),
+                         "game": px_box(lay.get("game") or {"x": 0, "y": 0, "w": 1, "h": 1}, iw, ih)}
+        pic_files = []
+        if not args.no_pics:
+            for j, pic in enumerate(c.get("pics") or []):
+                m = re.match(r"data:image/[\w.+-]+;base64,(.+)$", str(pic.get("data", "")), re.S)
+                if not m:
+                    continue
+                pf = os.path.join(tmp, f"p{i}_{j}.png")
+                with open(pf, "wb") as fh_:
+                    fh_.write(base64.b64decode(m.group(1)))
+                pic_files.append((pf, pic))
+        pics_total += len(pic_files)
+        if title_file and ititles:
+            tf_png = os.path.join(tmp, f"t{i}.png")
+            with open(title_file, encoding="utf-8") as tf:
+                tw, th = title_png(tf_png, tf.read(), font, W, aspect)
+            if split_on:
+                ty = int(H * 0.05)
+            elif stack:
+                ty = stack["fh"] + 36
+            elif aspect == "9:16":
+                ty = int(H * 0.12)
+            else:
+                ty = int(H * (0.06 if (subs and c.get("captions")) else 0.80))
+            overlays.append(dict(file=tf_png, x=int((W - tw) / 2), y=ty, start=0.0, end=min(2.8, dur), fin=0.0, fout=0.15))
+        if rank_layout and c.get("rank"):
+            rk = int(c["rank"])
+            rank_shown[rk] = str(c.get("label") or c.get("title") or "")[:22]
+            fb, ft = ranking_pngs(tmp, i, W, H, rank_layout, rank_shown, rk)
+            overlays.append(dict(file=fb, x=0, y=0, start=0.0, end=dur, fin=0.0, fout=0.0))
+            overlays.append(dict(file=ft, x=0, y=0, start=min(0.15, dur / 4), end=dur, fin=0.3, fout=0.0))
+        clip_fit, refr = fit, None
+        fr = c.get("frame") or None
+        if fr and not stack:
+            if fr.get("mode") == "fit":
+                clip_fit = "blur"
+            else:
                 if src not in size_cache:
                     size_cache[src] = probe_size(src)
                 if size_cache[src]:
-                    iw, ih = size_cache[src]
-                    stack = {"fh": even(H * face_share), "face": px_box(lay["face"], iw, ih),
-                             "game": px_box(lay.get("game") or {"x": 0, "y": 0, "w": 1, "h": 1}, iw, ih)}
-            pic_files = []
-            if not args.no_pics:
-                for j, pic in enumerate(c.get("pics") or []):
-                    m = re.match(r"data:image/[\w.+-]+;base64,(.+)$", str(pic.get("data", "")), re.S)
-                    if not m:
-                        continue
-                    pf = os.path.join(tmp, f"p{i}_{j}.png")
-                    with open(pf, "wb") as fh_:
-                        fh_.write(base64.b64decode(m.group(1)))
-                    pic_files.append((pf, pic))
-            pics_total += len(pic_files)
-            if title_file and img_titles:
-                tf_png = os.path.join(tmp, f"t{i}.png")
-                with open(title_file, encoding="utf-8") as tf:
-                    tw, th = title_png(tf_png, tf.read(), font, W, aspect)
-                if split_on:
-                    ty = int(H * 0.05)
-                elif stack:
-                    ty = stack["fh"] + 36
-                elif aspect == "9:16":
-                    ty = int(H * 0.12)
-                else:
-                    ty = int(H * (0.06 if (subs and c.get("captions")) else 0.80))
-                overlays.append(dict(file=tf_png, x=int((W - tw) / 2), y=ty, start=0.0, end=min(2.8, dur), fin=0.0, fout=0.15))
-            if rank_layout and c.get("rank"):
-                rk = int(c["rank"])
-                rank_shown[rk] = str(c.get("label") or c.get("title") or "")[:22]
-                fb, ft = ranking_pngs(tmp, i, W, H, rank_layout, rank_shown, rk)
-                overlays.append(dict(file=fb, x=0, y=0, start=0.0, end=dur, fin=0.0, fout=0.0))
-                overlays.append(dict(file=ft, x=0, y=0, start=min(0.15, dur / 4), end=dur, fin=0.3, fout=0.0))
-            clip_fit, refr = fit, None
-            fr = c.get("frame") or None
-            if fr and not stack:
-                if fr.get("mode") == "fit":
-                    clip_fit = "blur"
-                else:
-                    if src not in size_cache:
-                        size_cache[src] = probe_size(src)
-                    if size_cache[src]:
-                        refr = reframe_filter(fr, *size_cache[src], W, TH if split_on else H, dur)
-            out = os.path.join(tmp, f"seg_{i:03d}.mp4")
-            cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                   "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", src]
-            if audio_cache[src]:
-                audio_in, pic_in = "[0:a]", 1
-            else:
-                cmd += ["-f", "lavfi", "-t", f"{dur:.2f}", "-i", "anullsrc=r=48000:cl=stereo"]
-                audio_in, pic_in = "[1:a]", 2
-            split = None
-            if split_on:   # the bottom video carries on where the last clip left it, looping if it runs out
-                off = bg_pos % bg_dur if bg_dur > 1 else 0.0
-                bg_pos += dur
-                cmd += ["-stream_loop", "-1", "-ss", f"{off:.2f}", "-t", f"{dur:.2f}", "-i", bg_file]
-                split = {"th": TH, "inp": pic_in, "vol": split_vol if bg_audio else 0}
-                pic_in += 1
-            for pf, _ in pic_files:
-                cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", pf]
-            for o in overlays:
-                cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", o["file"]]
-            fc = build_filter(W, H, clip_fit, dur, title_file, font, aspect, ass_file, stack=stack, reframe=refr,
-                              pics=[p for _, p in pic_files], audio_in=audio_in, pic_in=pic_in,
-                              overlays=overlays, ov_in=pic_in + len(pic_files), title_img=img_titles, split=split)
-            cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",
-                    "-c:v", "libx264", "-preset", preset, "-crf", crf, "-c:a", "aac", "-b:a", "160k", "-ac", "2",
-                    "-movflags", "+faststart", out]
-            print(f"  [{i}/{len(clips)}] {c.get('title', '')[:60]}  ({dur:.0f}s){'  · ' + sync_note if sync_note else ''}", flush=True)
-            r = subprocess.run(cmd, capture_output=True, text=True)
-            if r.returncode != 0:
-                die(f"ffmpeg failed on clip {i}:\n{r.stderr[-1500:]}")
+                    refr = reframe_filter(fr, *size_cache[src], W, TH if split_on else H, dur)
+        out = os.path.join(tmp, f"seg_{i:03d}.mp4")
+        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+               "-ss", f"{start:.2f}", "-t", f"{dur:.2f}", "-i", src]
+        if audio_cache[src]:
+            audio_in, pic_in = "[0:a]", 1
+        else:
+            cmd += ["-f", "lavfi", "-t", f"{dur:.2f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            audio_in, pic_in = "[1:a]", 2
+        split = None
+        if split_on:   # the bottom video carries on where the last clip left it, looping if it runs out
+            off = bg_pos % bg_dur if bg_dur > 1 else 0.0
+            bg_pos += dur
+            cmd += ["-stream_loop", "-1", "-ss", f"{off:.2f}", "-t", f"{dur:.2f}", "-i", bg_file]
+            split = {"th": TH, "inp": pic_in, "vol": split_vol if bg_audio else 0}
+            pic_in += 1
+        for pf, _ in pic_files:
+            cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", pf]
+        for o in overlays:
+            cmd += ["-loop", "1", "-t", f"{dur:.2f}", "-i", o["file"]]
+        fc = build_filter(W, H, clip_fit, dur, title_file, font, aspect, ass_file, stack=stack, reframe=refr,
+                          pics=[p for _, p in pic_files], audio_in=audio_in, pic_in=pic_in,
+                          overlays=overlays, ov_in=pic_in + len(pic_files), title_img=ititles, split=split, loud=loudness)
+        cmd += ["-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+                "-c:v", "libx264", "-preset", preset, "-crf", crf, "-profile:v", "high", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000", "-movflags", "+faststart", out]
+        print(f"  [{i}/{len(clips)}] {c.get('title', '')[:60]}  ({dur:.0f}s){'  · ' + sync_note if sync_note else ''}", flush=True)
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise ClipFailed(f"ffmpeg failed on clip {i}:\n{r.stderr[-1500:]}")
+        return out, dur, audio_cache[src]
+
+    try:
+        for i, c in enumerate(clips, 1):
+            keep, pos0 = json.loads(json.dumps(c)), bg_pos
+            try:
+                out, want_dur, want_audio = make_clip(i, c)
+                hard, soft = check_video(out, want_dur, W, H, want_audio)
+            except ClipFailed as e:
+                hard, soft = [str(e).split("\n")[0][:160]], []
+            retried = False
+            if hard:   # never hand over a broken video: make it again the safe way
+                print(f"  ! Clip {i} failed the check ({'; '.join(hard)}). Making it again the safe way...", flush=True)
+                c.clear(); c.update(keep); bg_pos = pos0; retried = True
+                try:
+                    out, want_dur, want_audio = make_clip(i, c, safe=True)
+                except ClipFailed as e:
+                    die(str(e))
+                hard, soft = check_video(out, want_dur, W, H, want_audio)
+            checks.append({"clip": i, "title": c.get("title", ""), "ok": not hard, "problems": hard + soft, "retried": retried, "seconds": round(want_dur, 1)})
+            print("CHECK\t" + json.dumps(checks[-1]), flush=True)
             segs.append(out)
             if separate:
                 os.makedirs(os.path.join(args.out, "shorts"), exist_ok=True)
@@ -1145,6 +1282,9 @@ def main():
                                 "-i", listfile, "-c", "copy", "-movflags", "+faststart", final], capture_output=True, text=True)
             if r.returncode != 0:
                 die(f"ffmpeg failed joining clips:\n{r.stderr[-1500:]}")
+            seg_total = sum(x["seconds"] for x in checks)
+            hard, soft = check_video(final, seg_total, W, H, any(audio_cache.values()))
+            print("CHECK\t" + json.dumps({"clip": 0, "title": "the whole video", "ok": not hard, "problems": hard + soft, "retried": False, "seconds": round(seg_total, 1)}), flush=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
